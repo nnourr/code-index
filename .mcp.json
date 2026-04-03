@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "code-index": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "${PLUGIN_DIR}", "python", "-m", "code_index.server"]
+    }
+  }
+}
