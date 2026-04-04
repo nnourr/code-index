@@ -103,7 +103,7 @@ class QueryEngine:
             if node is None:
                 continue
             symbol = _node_to_dict(node, include_content=include_content)
-            symbol["rrf_score"] = hit.get("rrf_score", 0.0)
+            symbol["rrf_score"] = hit.get("score", 0.0)
 
             # Find processes this symbol participates in.
             step_edges = self.db.get_edges_to(node.id, edge_type="STEP_IN_PROCESS")
