@@ -156,7 +156,7 @@ class IndexDatabase:
         Uses WAL journal mode for concurrent read performance.
         """
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA foreign_keys=ON;")
@@ -298,15 +298,13 @@ class IndexDatabase:
     # ── Full-text search ────────────────────────────────────────────
 
     def rebuild_fts(self) -> None:
-        """Rebuild the FTS5 index from the current nodes table."""
+        """Rebuild the FTS5 index from the current nodes table.
+
+        Uses the FTS5 'rebuild' command which is the correct way to
+        re-synchronise an external-content FTS table.
+        """
         assert self.conn is not None
-        self.conn.execute("DELETE FROM nodes_fts;")
-        self.conn.execute(
-            """
-            INSERT INTO nodes_fts(rowid, name, label, file_path, signature, docstring, content)
-            SELECT rowid, name, label, file_path, signature, docstring, content FROM nodes;
-            """
-        )
+        self.conn.execute("INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild');")
         self.conn.commit()
 
     def search_fts(self, query: str, limit: int = 20) -> list[dict]:

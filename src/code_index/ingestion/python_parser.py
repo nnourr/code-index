@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import tree_sitter_python as tspython
-from tree_sitter import Language, Parser
+from tree_sitter import Language, Parser, Query, QueryCursor
 
 from code_index.ingestion.parser_base import (
     BaseParser,
@@ -18,37 +18,57 @@ from code_index.ingestion.parser_base import (
 
 PY_LANGUAGE = Language(tspython.language())
 
+
+def _make_query(lang: Language, pattern: str) -> Query:
+    """Create a tree-sitter Query using the v0.25+ constructor API."""
+    return Query(lang, pattern)
+
+
+class _MatchableQuery:
+    """Thin wrapper giving Query objects a .matches(node) convenience method."""
+
+    def __init__(self, lang: Language, pattern: str) -> None:
+        self._query = _make_query(lang, pattern)
+
+    def matches(self, node):
+        return QueryCursor(self._query).matches(node)
+
+
 # ── Tree-sitter queries ──────────────────────────────────────────────
 
-FUNCTION_QUERY = PY_LANGUAGE.query(
+FUNCTION_QUERY = _MatchableQuery(
+    PY_LANGUAGE,
     """
     (function_definition
       name: (identifier) @fn_name
       parameters: (parameters) @fn_params
       return_type: (type)? @fn_return
       body: (block) @fn_body) @fn_def
-    """
+    """,
 )
 
-CLASS_QUERY = PY_LANGUAGE.query(
+CLASS_QUERY = _MatchableQuery(
+    PY_LANGUAGE,
     """
     (class_definition
       name: (identifier) @cls_name
       superclasses: (argument_list)? @cls_bases
       body: (block) @cls_body) @cls_def
-    """
+    """,
 )
 
-IMPORT_QUERY = PY_LANGUAGE.query(
+IMPORT_QUERY = _MatchableQuery(
+    PY_LANGUAGE,
     """
     [
       (import_statement) @import_stmt
       (import_from_statement) @import_from_stmt
     ]
-    """
+    """,
 )
 
-CALL_QUERY = PY_LANGUAGE.query(
+CALL_QUERY = _MatchableQuery(
+    PY_LANGUAGE,
     """
     (call
       function: [
@@ -58,13 +78,14 @@ CALL_QUERY = PY_LANGUAGE.query(
           attribute: (identifier) @call_attr)
       ]
       arguments: (argument_list) @call_args) @call_expr
-    """
+    """,
 )
 
-DECORATOR_QUERY = PY_LANGUAGE.query(
+DECORATOR_QUERY = _MatchableQuery(
+    PY_LANGUAGE,
     """
     (decorator) @decorator
-    """
+    """,
 )
 
 

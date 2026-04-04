@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import tree_sitter_javascript as tsjavascript
 import tree_sitter_typescript as tstypescript
-from tree_sitter import Language, Parser
+from tree_sitter import Language, Parser, Query, QueryCursor
 
 from code_index.ingestion.parser_base import (
     BaseParser,
@@ -17,11 +18,23 @@ from code_index.ingestion.parser_base import (
 )
 
 TS_LANGUAGE = Language(tstypescript.language_typescript())
-JS_LANGUAGE = Language(tstypescript.language_javascript())
+JS_LANGUAGE = Language(tsjavascript.language())
+
+
+class _MatchableQuery:
+    """Thin wrapper giving Query objects a .matches(node) convenience method."""
+
+    def __init__(self, lang: Language, pattern: str) -> None:
+        self._query = Query(lang, pattern)
+
+    def matches(self, node):
+        return QueryCursor(self._query).matches(node)
+
 
 # ── Tree-sitter queries (TypeScript) ────────────────────────────────
 
-FUNCTION_QUERY_TS = TS_LANGUAGE.query(
+FUNCTION_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     [
       (function_declaration
@@ -38,41 +51,46 @@ FUNCTION_QUERY_TS = TS_LANGUAGE.query(
             return_type: (type_annotation)? @arrow_return
             body: (_) @arrow_body) @arrow_fn)) @arrow_decl
     ]
-    """
+    """,
 )
 
-CLASS_QUERY_TS = TS_LANGUAGE.query(
+CLASS_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (class_declaration
       name: (type_identifier) @cls_name
       (class_heritage)? @cls_heritage
       body: (class_body) @cls_body) @cls_def
-    """
+    """,
 )
 
-INTERFACE_QUERY_TS = TS_LANGUAGE.query(
+INTERFACE_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (interface_declaration
       name: (type_identifier) @iface_name
       body: (interface_body) @iface_body) @iface_def
-    """
+    """,
 )
 
-IMPORT_QUERY_TS = TS_LANGUAGE.query(
+IMPORT_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (import_statement
       (import_clause)? @import_clause
       source: (string) @import_source) @import_stmt
-    """
+    """,
 )
 
-EXPORT_QUERY_TS = TS_LANGUAGE.query(
+EXPORT_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (export_statement) @export_stmt
-    """
+    """,
 )
 
-CALL_QUERY_TS = TS_LANGUAGE.query(
+CALL_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (call_expression
       function: [
@@ -82,28 +100,31 @@ CALL_QUERY_TS = TS_LANGUAGE.query(
           property: (property_identifier) @call_attr)
       ]
       arguments: (arguments) @call_args) @call_expr
-    """
+    """,
 )
 
-ENUM_QUERY_TS = TS_LANGUAGE.query(
+ENUM_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (enum_declaration
       name: (identifier) @enum_name
       body: (enum_body) @enum_body) @enum_def
-    """
+    """,
 )
 
-TYPE_ALIAS_QUERY_TS = TS_LANGUAGE.query(
+TYPE_ALIAS_QUERY_TS = _MatchableQuery(
+    TS_LANGUAGE,
     """
     (type_alias_declaration
       name: (type_identifier) @type_name
       value: (_) @type_value) @type_def
-    """
+    """,
 )
 
 # ── Tree-sitter queries (JavaScript) ────────────────────────────────
 
-FUNCTION_QUERY_JS = JS_LANGUAGE.query(
+FUNCTION_QUERY_JS = _MatchableQuery(
+    JS_LANGUAGE,
     """
     [
       (function_declaration
@@ -118,33 +139,37 @@ FUNCTION_QUERY_JS = JS_LANGUAGE.query(
             parameters: (formal_parameters) @arrow_params
             body: (_) @arrow_body) @arrow_fn)) @arrow_decl
     ]
-    """
+    """,
 )
 
-CLASS_QUERY_JS = JS_LANGUAGE.query(
+CLASS_QUERY_JS = _MatchableQuery(
+    JS_LANGUAGE,
     """
     (class_declaration
       name: (identifier) @cls_name
       (class_heritage)? @cls_heritage
       body: (class_body) @cls_body) @cls_def
-    """
+    """,
 )
 
-IMPORT_QUERY_JS = JS_LANGUAGE.query(
+IMPORT_QUERY_JS = _MatchableQuery(
+    JS_LANGUAGE,
     """
     (import_statement
       (import_clause)? @import_clause
       source: (string) @import_source) @import_stmt
-    """
+    """,
 )
 
-EXPORT_QUERY_JS = JS_LANGUAGE.query(
+EXPORT_QUERY_JS = _MatchableQuery(
+    JS_LANGUAGE,
     """
     (export_statement) @export_stmt
-    """
+    """,
 )
 
-CALL_QUERY_JS = JS_LANGUAGE.query(
+CALL_QUERY_JS = _MatchableQuery(
+    JS_LANGUAGE,
     """
     (call_expression
       function: [
@@ -154,7 +179,7 @@ CALL_QUERY_JS = JS_LANGUAGE.query(
           property: (property_identifier) @call_attr)
       ]
       arguments: (arguments) @call_args) @call_expr
-    """
+    """,
 )
 
 
@@ -167,27 +192,37 @@ def _node_text(node, source_bytes: bytes) -> str:
 
 
 def _extract_jsdoc(node, source_bytes: bytes) -> str | None:
-    """Return the JSDoc comment immediately preceding *node*, if any."""
-    prev = node.prev_named_sibling
-    if prev is not None and prev.type == "comment":
-        text = _node_text(prev, source_bytes)
-        if text.startswith("/**"):
-            # Strip the /** ... */ delimiters
-            inner = text[3:]
-            if inner.endswith("*/"):
-                inner = inner[:-2]
-            # Clean up leading * on each line
-            lines = inner.split("\n")
-            cleaned: list[str] = []
-            for line in lines:
-                stripped = line.strip()
-                if stripped.startswith("* "):
-                    cleaned.append(stripped[2:])
-                elif stripped.startswith("*"):
-                    cleaned.append(stripped[1:].strip())
-                else:
-                    cleaned.append(stripped)
-            return "\n".join(cleaned).strip()
+    """Return the JSDoc comment immediately preceding *node*, if any.
+
+    Also checks the parent's prev_named_sibling when *node* is wrapped
+    inside an ``export_statement``.
+    """
+    # Check the node itself, then fall back to its export_statement parent
+    candidates = [node]
+    if node.parent is not None and node.parent.type == "export_statement":
+        candidates.append(node.parent)
+
+    for candidate in candidates:
+        prev = candidate.prev_named_sibling
+        if prev is not None and prev.type == "comment":
+            text = _node_text(prev, source_bytes)
+            if text.startswith("/**"):
+                # Strip the /** ... */ delimiters
+                inner = text[3:]
+                if inner.endswith("*/"):
+                    inner = inner[:-2]
+                # Clean up leading * on each line
+                lines = inner.split("\n")
+                cleaned: list[str] = []
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped.startswith("* "):
+                        cleaned.append(stripped[2:])
+                    elif stripped.startswith("*"):
+                        cleaned.append(stripped[1:].strip())
+                    else:
+                        cleaned.append(stripped)
+                return "\n".join(cleaned).strip()
     return None
 
 
@@ -301,21 +336,39 @@ def _parse_class_heritage(heritage_node, source_bytes: bytes) -> list[tuple[str,
     if heritage_node is None:
         return results
 
-    current_kind = "extends"
+    def _extract_name(node) -> str | None:
+        """Extract the base name from an identifier-like node."""
+        if node.type in ("identifier", "type_identifier", "member_expression"):
+            return _node_text(node, source_bytes)
+        if node.type == "generic_type":
+            name_child = node.child(0)
+            if name_child is not None:
+                return _node_text(name_child, source_bytes)
+        return None
+
     for child in heritage_node.children:
-        text = _node_text(child, source_bytes)
-        if text == "extends":
-            current_kind = "extends"
-        elif text == "implements":
-            current_kind = "implements"
-        elif child.type in ("identifier", "type_identifier", "member_expression", "generic_type"):
-            # For generic_type, take just the base name
-            if child.type == "generic_type":
-                name_child = child.child(0)
-                if name_child is not None:
-                    results.append((_node_text(name_child, source_bytes), current_kind))
+        # tree-sitter-typescript >=0.23 wraps in extends_clause / implements_clause
+        if child.type == "extends_clause":
+            for inner in child.children:
+                name = _extract_name(inner)
+                if name is not None:
+                    results.append((name, "extends"))
+        elif child.type == "implements_clause":
+            for inner in child.children:
+                name = _extract_name(inner)
+                if name is not None:
+                    results.append((name, "implements"))
+        else:
+            # Fallback for older grammar versions: direct children
+            text = _node_text(child, source_bytes)
+            if text == "extends":
+                pass  # handled by clause above
+            elif text == "implements":
+                pass
             else:
-                results.append((text, current_kind))
+                name = _extract_name(child)
+                if name is not None:
+                    results.append((name, "extends"))
 
     return results
 

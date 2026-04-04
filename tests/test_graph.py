@@ -118,10 +118,15 @@ class TestRemoveNodesByFile:
 
 
 class TestSQLiteRoundTrip:
-    def test_load_graph_and_reload(
+    def test_insert_and_reload_nodes(
         self, populated_graph: KnowledgeGraph, tmp_db: IndexDatabase
     ) -> None:
-        tmp_db.load_graph(populated_graph)
+        """Insert nodes/edges via CRUD methods and reload into a KnowledgeGraph."""
+        nodes = list(populated_graph.iter_nodes())
+        edges = list(populated_graph.iter_edges())
+        tmp_db.insert_nodes(nodes)
+        tmp_db.insert_edges(edges)
+
         reloaded = tmp_db.load_graph_to_memory()
 
         assert reloaded.node_count == populated_graph.node_count
@@ -136,15 +141,13 @@ class TestSQLiteRoundTrip:
             assert copy.is_exported == original.is_exported
 
     def test_node_keywords_survive_roundtrip(self, tmp_db: IndexDatabase) -> None:
-        graph = KnowledgeGraph()
         node = Node(
             id="kw1",
             name="tagged",
             label="Function",
             keywords=["alpha", "beta"],
         )
-        graph.add_node(node)
-        tmp_db.load_graph(graph)
+        tmp_db.insert_nodes([node])
 
         reloaded = tmp_db.load_graph_to_memory()
         copy = reloaded.get_node("kw1")
@@ -154,18 +157,39 @@ class TestSQLiteRoundTrip:
     def test_edge_confidence_and_reason_roundtrip(
         self, tmp_db: IndexDatabase
     ) -> None:
-        graph = KnowledgeGraph()
         n1 = Node(id="x1", name="x", label="Function")
         n2 = Node(id="x2", name="y", label="Function")
-        graph.add_node(n1)
-        graph.add_node(n2)
-        graph.add_edge(
-            Edge(source_id="x1", target_id="x2", type="CALLS", confidence=0.75, reason="test")
+        tmp_db.insert_nodes([n1, n2])
+        tmp_db.insert_edges(
+            [Edge(source_id="x1", target_id="x2", type="CALLS", confidence=0.75, reason="test")]
         )
-        tmp_db.load_graph(graph)
 
         reloaded = tmp_db.load_graph_to_memory()
         edges = list(reloaded.iter_edges())
         assert len(edges) == 1
         assert edges[0].confidence == pytest.approx(0.75)
         assert edges[0].reason == "test"
+
+    def test_get_node_by_id(self, tmp_db: IndexDatabase) -> None:
+        node = Node(id="lookup1", name="foo", label="Function", language="python")
+        tmp_db.insert_nodes([node])
+        result = tmp_db.get_node_by_id("lookup1")
+        assert result is not None
+        assert result.name == "foo"
+
+    def test_get_node_by_id_missing(self, tmp_db: IndexDatabase) -> None:
+        assert tmp_db.get_node_by_id("nonexistent") is None
+
+    def test_delete_nodes_by_file(self, tmp_db: IndexDatabase) -> None:
+        n1 = Node(id="d1", name="a", label="Function", file_path="x.py")
+        n2 = Node(id="d2", name="b", label="Function", file_path="x.py")
+        n3 = Node(id="d3", name="c", label="Function", file_path="y.py")
+        tmp_db.insert_nodes([n1, n2, n3])
+        tmp_db.insert_edges([Edge(source_id="d1", target_id="d3", type="CALLS")])
+
+        removed = tmp_db.delete_nodes_by_file("x.py")
+        assert removed == 2
+        assert tmp_db.get_node_by_id("d1") is None
+        assert tmp_db.get_node_by_id("d3") is not None
+        # Edge touching d1 should also be gone.
+        assert tmp_db.get_edges_from("d1") == []

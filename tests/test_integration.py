@@ -95,4 +95,6 @@ class TestQueryAfterPipeline:
 
     def test_repo_context(self):
         ctx = self.engine.get_repo_context()
-        assert "stats" in ctx
+        assert "node_count" in ctx
+        assert "edge_count" in ctx
+        assert ctx["node_count"] > 0
