@@ -192,13 +192,15 @@ def resolve_imports(
     """Resolve all imports across all files.  Returns ``IMPORTS`` edges."""
 
     all_file_strs: set[str] = set()
-    for fpath, _source in files:
+    for fpath, _language in files:
         all_file_strs.add(str(fpath))
 
     edges: list[Edge] = []
     seen_pairs: set[tuple[str, str]] = set()
 
-    for file_path, source in files:
+    tsconfig_paths = load_tsconfig_paths(repo_root)
+
+    for file_path, language in files:
         file_str = str(file_path)
         pr = parse_results.get(file_str)
         if pr is None:
@@ -210,7 +212,6 @@ def resolve_imports(
             if lang == "python":
                 target = resolve_python_import(imp, file_path, all_file_strs, repo_root)
             elif lang in ("typescript", "javascript"):
-                tsconfig_paths = load_tsconfig_paths(repo_root)
                 target = resolve_typescript_import(
                     imp, file_path, all_file_strs, repo_root, tsconfig_paths
                 )
@@ -225,9 +226,10 @@ def resolve_imports(
                 continue
             seen_pairs.add(pair)
 
-            # Build File-node IDs for source and target.
-            source_node_id = make_node_id(file_str, file_str, "File", 0)
-            target_node_id = make_node_id(target, target, "File", 0)
+            # Build File-node IDs for source and target — must match
+            # how filesystem.py creates them: make_node_id(rel_str, filename, "File", 0).
+            source_node_id = make_node_id(file_str, Path(file_str).name, "File", 0)
+            target_node_id = make_node_id(target, Path(target).name, "File", 0)
 
             # Only create the edge if both File nodes exist in the graph.
             if graph.get_node(source_node_id) is None or graph.get_node(target_node_id) is None:
