@@ -321,22 +321,15 @@ def _format_query_result(data: dict) -> str:
     if processes:
         lines.append("### By Process\n")
         for proc in processes:
+            matched = proc.get("matched_symbols", [])
             lines.append(
-                f"**{proc['name']}** "
+                f"**{proc['process_name']}** "
                 f"(type: {proc.get('process_type', 'unknown')}, "
                 f"steps: {proc.get('step_count', '?')}, "
-                f"score: {proc['aggregate_score']:.2f})"
+                f"matched: {len(matched)})"
             )
-            for sym in proc.get("symbols", []):
-                content_note = ""
-                if sym.get("signature"):
-                    content_note = f" — `{sym['signature']}`"
-                lines.append(
-                    f"  - `{sym.get('name', sym['node_id'])}` "
-                    f"({sym.get('label', '?')}) "
-                    f"score={sym.get('score', 0):.2f}"
-                    f"{content_note}"
-                )
+            for sym_name in matched:
+                lines.append(f"  - `{sym_name}`")
             lines.append("")
 
     ungrouped = data.get("symbols", [])
@@ -346,7 +339,7 @@ def _format_query_result(data: dict) -> str:
             lines.append(
                 f"- `{sym.get('name', sym['node_id'])}` "
                 f"({sym.get('label', '?')}) "
-                f"score={sym.get('score', 0):.2f}"
+                f"score={sym.get('rrf_score', 0):.2f}"
             )
         lines.append("")
 
@@ -406,7 +399,7 @@ def _format_context_result(data: dict) -> str:
     if processes:
         lines.append("\n### Process Participation\n")
         for p in processes:
-            lines.append(f"- **{p['name']}** (step {p.get('step', '?')})")
+            lines.append(f"- **{p['process_name']}** (step {p.get('step', '?')})")
 
     hint = data.get("hint", "")
     if hint:
