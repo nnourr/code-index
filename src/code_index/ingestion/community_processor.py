@@ -10,12 +10,17 @@ from typing import Callable
 
 import networkx as nx
 
+from code_index.config import (
+    COMMUNITY_LARGE_THRESHOLD,
+    COMMUNITY_TIMEOUT_SECONDS,
+    CONFIDENCE_FILE_PROXIMITY,
+    CONFIDENCE_FUZZY_GLOBAL,
+    EdgeType,
+    NodeLabel,
+    STRUCTURAL_EDGE_TYPES,
+    SYMBOL_LABELS,
+)
 from code_index.graph.models import Edge, KnowledgeGraph, Node, make_node_id
-
-_SYMBOL_LABELS = frozenset({"Function", "Class", "Method", "Interface"})
-_STRUCTURAL_EDGE_TYPES = frozenset({"CALLS", "EXTENDS", "IMPLEMENTS", "IMPORTS"})
-_LARGE_THRESHOLD = 10_000
-_TIMEOUT_SECONDS = 60
 
 
 class _TimeoutError(Exception):
@@ -33,21 +38,21 @@ def _build_networkx_graph(graph: KnowledgeGraph) -> tuple[nx.Graph, dict[str, No
     """
     symbol_nodes: dict[str, Node] = {}
     for node in graph.iter_nodes():
-        if node.label in _SYMBOL_LABELS:
+        if node.label in SYMBOL_LABELS:
             symbol_nodes[node.id] = node
 
-    large = len(symbol_nodes) > _LARGE_THRESHOLD
+    large = len(symbol_nodes) > COMMUNITY_LARGE_THRESHOLD
 
     G = nx.Graph()
     for nid in symbol_nodes:
         G.add_node(nid)
 
     for edge in graph.iter_edges():
-        if edge.type not in _STRUCTURAL_EDGE_TYPES:
+        if edge.type not in STRUCTURAL_EDGE_TYPES:
             continue
         if edge.source_id not in symbol_nodes or edge.target_id not in symbol_nodes:
             continue
-        if large and edge.confidence < 0.5:
+        if large and edge.confidence < CONFIDENCE_FUZZY_GLOBAL:
             continue
         G.add_edge(edge.source_id, edge.target_id)
 
@@ -74,7 +79,7 @@ def _run_community_detection(G: nx.Graph, large: bool) -> list[set[str]]:
     old_handler = None
     try:
         old_handler = signal.signal(signal.SIGALRM, _alarm_handler)
-        signal.alarm(_TIMEOUT_SECONDS)
+        signal.alarm(COMMUNITY_TIMEOUT_SECONDS)
     except (OSError, AttributeError, ValueError):
         pass  # SIGALRM not available on this platform
 
@@ -188,7 +193,7 @@ def process_communities(
        edges from each symbol to its community.
     """
     G, symbol_nodes = _build_networkx_graph(graph)
-    large = len(symbol_nodes) > _LARGE_THRESHOLD
+    large = len(symbol_nodes) > COMMUNITY_LARGE_THRESHOLD
 
     if on_progress is not None:
         on_progress("community_detection_start")
@@ -207,7 +212,7 @@ def process_communities(
             continue
 
         label = _choose_label(members, symbol_nodes, idx)
-        node_id = make_node_id(file_path="", name=label, label="Community", start_line=None)
+        node_id = make_node_id(file_path="", name=label, label=NodeLabel.COMMUNITY, start_line=None)
 
         # Ensure uniqueness when two communities get the same label
         existing_ids = {n.id for n in community_nodes}
@@ -217,7 +222,7 @@ def process_communities(
             counter += 1
             disambiguated_label = f"{label}_{counter}"
             node_id = make_node_id(
-                file_path="", name=disambiguated_label, label="Community", start_line=None
+                file_path="", name=disambiguated_label, label=NodeLabel.COMMUNITY, start_line=None
             )
         label = disambiguated_label
 
@@ -226,7 +231,7 @@ def process_communities(
         community_node = Node(
             id=node_id,
             name=label,
-            label="Community",
+            label=NodeLabel.COMMUNITY,
             cohesion=cohesion,
             symbol_count=len(members),
         )
@@ -236,7 +241,7 @@ def process_communities(
             edge = Edge(
                 source_id=member_id,
                 target_id=node_id,
-                type="MEMBER_OF",
+                type=EdgeType.MEMBER_OF,
                 confidence=1.0,
             )
             member_of_edges.append(edge)
@@ -272,8 +277,8 @@ def process_communities(
                         Edge(
                             source_id=orphan.id,
                             target_id=best_community,
-                            type="MEMBER_OF",
-                            confidence=0.6,
+                            type=EdgeType.MEMBER_OF,
+                            confidence=CONFIDENCE_FILE_PROXIMITY,
                             reason="file-proximity",
                         )
                     )

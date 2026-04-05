@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from code_index.config import EdgeType, NodeLabel
 from code_index.graph.models import Edge, KnowledgeGraph, Node
 from code_index.ingestion.import_resolver import SymbolTable
 from code_index.ingestion.parser_base import ParseResult, ParsedSymbol
@@ -25,7 +26,7 @@ def _get_class_methods(graph: KnowledgeGraph, class_node_id: str) -> list[str]:
     return [
         edge.target_id
         for edge in graph.get_edges_from(class_node_id)
-        if edge.type == "HAS_METHOD"
+        if edge.type == EdgeType.HAS_METHOD
     ]
 
 
@@ -90,11 +91,11 @@ def process_heritage(
 
             # Determine edge type.
             if heritage.kind == "implements":
-                edge_type = "IMPLEMENTS"
-            elif parent_node is not None and parent_node.label == "Interface":
-                edge_type = "IMPLEMENTS"
+                edge_type = EdgeType.IMPLEMENTS
+            elif parent_node is not None and parent_node.label == NodeLabel.INTERFACE:
+                edge_type = EdgeType.IMPLEMENTS
             else:
-                edge_type = "EXTENDS"
+                edge_type = EdgeType.EXTENDS
 
             edge = Edge(
                 source_id=child_node.id,
@@ -112,7 +113,7 @@ def process_heritage(
         # Build a mapping from class name -> class Node for this file.
         class_nodes: dict[str, Node] = {}
         for node in graph.iter_nodes():
-            if node.file_path == file_path and node.label == "Class":
+            if node.file_path == file_path and node.label == NodeLabel.CLASS:
                 class_nodes[node.name] = node
 
         # Walk all parsed symbols (flattened) and find methods with a parent_name.
@@ -124,14 +125,14 @@ def process_heritage(
                 continue
 
             method_node = _find_node(graph, symbol.name, file_path)
-            if method_node is None or method_node.label != "Method":
+            if method_node is None or method_node.label != NodeLabel.METHOD:
                 continue
 
             class_node = class_nodes[symbol.parent_name]
             edge = Edge(
                 source_id=class_node.id,
                 target_id=method_node.id,
-                type="HAS_METHOD",
+                type=EdgeType.HAS_METHOD,
                 confidence=1.0,
             )
             edges.append(edge)
@@ -142,7 +143,7 @@ def process_heritage(
     # ------------------------------------------------------------------
     # Build a map: method_node_id -> owning class_node_id from HAS_METHOD edges.
     method_to_class: dict[str, str] = {}
-    for edge in graph.get_edges_by_type("HAS_METHOD"):
+    for edge in graph.get_edges_by_type(EdgeType.HAS_METHOD):
         method_to_class[edge.target_id] = edge.source_id
 
     for method_id, class_id in method_to_class.items():
@@ -159,7 +160,7 @@ def process_heritage(
             edge = Edge(
                 source_id=method_id,
                 target_id=parent_method.id,
-                type="OVERRIDES",
+                type=EdgeType.OVERRIDES,
                 confidence=1.0,
             )
             edges.append(edge)
@@ -185,7 +186,7 @@ def _walk_extends_for_override(
     visited.add(class_node_id)
 
     for edge in graph.get_edges_from(class_node_id):
-        if edge.type != "EXTENDS":
+        if edge.type != EdgeType.EXTENDS:
             continue
 
         parent_class = graph.get_node(edge.target_id)

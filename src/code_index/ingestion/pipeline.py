@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from code_index import config
+from code_index.config import EdgeType
 from code_index.graph.models import KnowledgeGraph, Node, Edge, make_node_id
 from code_index.storage.db import IndexDatabase
 from code_index.ingestion.filesystem import discover_files, create_file_folder_nodes
@@ -209,7 +210,7 @@ def run_pipeline(
             for node in symbol_nodes:
                 # Only top-level symbols get a CONTAINS edge from the file
                 graph.add_edge(
-                    Edge(source_id=file_node_id, target_id=node.id, type="CONTAINS")
+                    Edge(source_id=file_node_id, target_id=node.id, type=EdgeType.CONTAINS)
                 )
 
             percent = 5.0 + (20.0 * (i + 1) / max(total_files, 1))

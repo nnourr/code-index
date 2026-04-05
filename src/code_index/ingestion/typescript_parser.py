@@ -6,34 +6,27 @@ from pathlib import Path
 
 import tree_sitter_javascript as tsjavascript
 import tree_sitter_typescript as tstypescript
-from tree_sitter import Language, Parser, Query, QueryCursor
+from tree_sitter import Language, Parser
 
 from code_index.ingestion.parser_base import (
     BaseParser,
+    MatchableQuery,
     ParsedCall,
     ParsedHeritage,
     ParsedImport,
     ParsedSymbol,
     ParseResult,
+    extract_calls_from_matches,
+    node_text,
 )
 
 TS_LANGUAGE = Language(tstypescript.language_typescript())
 JS_LANGUAGE = Language(tsjavascript.language())
 
 
-class _MatchableQuery:
-    """Thin wrapper giving Query objects a .matches(node) convenience method."""
-
-    def __init__(self, lang: Language, pattern: str) -> None:
-        self._query = Query(lang, pattern)
-
-    def matches(self, node):
-        return QueryCursor(self._query).matches(node)
-
-
 # ── Tree-sitter queries (TypeScript) ────────────────────────────────
 
-FUNCTION_QUERY_TS = _MatchableQuery(
+FUNCTION_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     [
@@ -54,7 +47,7 @@ FUNCTION_QUERY_TS = _MatchableQuery(
     """,
 )
 
-CLASS_QUERY_TS = _MatchableQuery(
+CLASS_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (class_declaration
@@ -64,7 +57,7 @@ CLASS_QUERY_TS = _MatchableQuery(
     """,
 )
 
-INTERFACE_QUERY_TS = _MatchableQuery(
+INTERFACE_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (interface_declaration
@@ -73,7 +66,7 @@ INTERFACE_QUERY_TS = _MatchableQuery(
     """,
 )
 
-IMPORT_QUERY_TS = _MatchableQuery(
+IMPORT_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (import_statement
@@ -82,14 +75,14 @@ IMPORT_QUERY_TS = _MatchableQuery(
     """,
 )
 
-EXPORT_QUERY_TS = _MatchableQuery(
+EXPORT_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (export_statement) @export_stmt
     """,
 )
 
-CALL_QUERY_TS = _MatchableQuery(
+CALL_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (call_expression
@@ -103,7 +96,7 @@ CALL_QUERY_TS = _MatchableQuery(
     """,
 )
 
-ENUM_QUERY_TS = _MatchableQuery(
+ENUM_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (enum_declaration
@@ -112,7 +105,7 @@ ENUM_QUERY_TS = _MatchableQuery(
     """,
 )
 
-TYPE_ALIAS_QUERY_TS = _MatchableQuery(
+TYPE_ALIAS_QUERY_TS = MatchableQuery(
     TS_LANGUAGE,
     """
     (type_alias_declaration
@@ -123,7 +116,7 @@ TYPE_ALIAS_QUERY_TS = _MatchableQuery(
 
 # ── Tree-sitter queries (JavaScript) ────────────────────────────────
 
-FUNCTION_QUERY_JS = _MatchableQuery(
+FUNCTION_QUERY_JS = MatchableQuery(
     JS_LANGUAGE,
     """
     [
@@ -142,7 +135,7 @@ FUNCTION_QUERY_JS = _MatchableQuery(
     """,
 )
 
-CLASS_QUERY_JS = _MatchableQuery(
+CLASS_QUERY_JS = MatchableQuery(
     JS_LANGUAGE,
     """
     (class_declaration
@@ -152,7 +145,7 @@ CLASS_QUERY_JS = _MatchableQuery(
     """,
 )
 
-IMPORT_QUERY_JS = _MatchableQuery(
+IMPORT_QUERY_JS = MatchableQuery(
     JS_LANGUAGE,
     """
     (import_statement
@@ -161,14 +154,14 @@ IMPORT_QUERY_JS = _MatchableQuery(
     """,
 )
 
-EXPORT_QUERY_JS = _MatchableQuery(
+EXPORT_QUERY_JS = MatchableQuery(
     JS_LANGUAGE,
     """
     (export_statement) @export_stmt
     """,
 )
 
-CALL_QUERY_JS = _MatchableQuery(
+CALL_QUERY_JS = MatchableQuery(
     JS_LANGUAGE,
     """
     (call_expression
@@ -186,11 +179,6 @@ CALL_QUERY_JS = _MatchableQuery(
 # ── Helpers ──────────────────────────────────────────────────────────
 
 
-def _node_text(node, source_bytes: bytes) -> str:
-    """Return the source text for a tree-sitter node."""
-    return source_bytes[node.start_byte : node.end_byte].decode("utf-8")
-
-
 def _extract_jsdoc(node, source_bytes: bytes) -> str | None:
     """Return the JSDoc comment immediately preceding *node*, if any.
 
@@ -205,7 +193,7 @@ def _extract_jsdoc(node, source_bytes: bytes) -> str | None:
     for candidate in candidates:
         prev = candidate.prev_named_sibling
         if prev is not None and prev.type == "comment":
-            text = _node_text(prev, source_bytes)
+            text = node_text(prev, source_bytes)
             if text.startswith("/**"):
                 # Strip the /** ... */ delimiters
                 inner = text[3:]
@@ -247,7 +235,7 @@ def _detect_exports(tree, source_bytes: bytes, export_query) -> set[str]:
     for _pattern_idx, captures in matches:
         for _capture_name, nodes in captures.items():
             for node in nodes:
-                text = _node_text(node, source_bytes)
+                text = node_text(node, source_bytes)
                 # export default X
                 if "export default" in text:
                     exported.add("default")
@@ -267,21 +255,21 @@ def _detect_exports(tree, source_bytes: bytes, export_query) -> set[str]:
                     ):
                         name_node = child.child_by_field_name("name")
                         if name_node is not None:
-                            exported.add(_node_text(name_node, source_bytes))
+                            exported.add(node_text(name_node, source_bytes))
                         # For lexical_declaration, dig into variable_declarator
                         if child.type in ("lexical_declaration", "variable_declaration"):
                             for vc in child.children:
                                 if vc.type == "variable_declarator":
                                     vn = vc.child_by_field_name("name")
                                     if vn is not None:
-                                        exported.add(_node_text(vn, source_bytes))
+                                        exported.add(node_text(vn, source_bytes))
                     elif child.type == "export_clause":
                         # export { A, B as C }
                         for spec in child.children:
                             if spec.type == "export_specifier":
                                 name_child = spec.child_by_field_name("name")
                                 if name_child is not None:
-                                    exported.add(_node_text(name_child, source_bytes))
+                                    exported.add(node_text(name_child, source_bytes))
 
     # Also detect top-level `export` keyword on declarations
     root = tree.root_node
@@ -299,13 +287,13 @@ def _detect_exports(tree, source_bytes: bytes, export_query) -> set[str]:
                 ):
                     name_node = inner.child_by_field_name("name")
                     if name_node is not None:
-                        exported.add(_node_text(name_node, source_bytes))
+                        exported.add(node_text(name_node, source_bytes))
                     if inner.type in ("lexical_declaration", "variable_declaration"):
                         for vc in inner.children:
                             if vc.type == "variable_declarator":
                                 vn = vc.child_by_field_name("name")
                                 if vn is not None:
-                                    exported.add(_node_text(vn, source_bytes))
+                                    exported.add(node_text(vn, source_bytes))
 
     return exported
 
@@ -317,14 +305,6 @@ def _is_exported_node(node, source_bytes: bytes) -> bool:
         return True
     return False
 
-
-def _count_args(args_node) -> int:
-    """Count the number of arguments in a call's arguments node."""
-    count = 0
-    for child in args_node.children:
-        if child.type not in ("(", ")", ","):
-            count += 1
-    return count
 
 
 def _parse_class_heritage(heritage_node, source_bytes: bytes) -> list[tuple[str, str]]:
@@ -339,11 +319,11 @@ def _parse_class_heritage(heritage_node, source_bytes: bytes) -> list[tuple[str,
     def _extract_name(node) -> str | None:
         """Extract the base name from an identifier-like node."""
         if node.type in ("identifier", "type_identifier", "member_expression"):
-            return _node_text(node, source_bytes)
+            return node_text(node, source_bytes)
         if node.type == "generic_type":
             name_child = node.child(0)
             if name_child is not None:
-                return _node_text(name_child, source_bytes)
+                return node_text(name_child, source_bytes)
         return None
 
     for child in heritage_node.children:
@@ -360,7 +340,7 @@ def _parse_class_heritage(heritage_node, source_bytes: bytes) -> list[tuple[str,
                     results.append((name, "implements"))
         else:
             # Fallback for older grammar versions: direct children
-            text = _node_text(child, source_bytes)
+            text = node_text(child, source_bytes)
             if text == "extends":
                 pass  # handled by clause above
             elif text == "implements":
@@ -483,17 +463,17 @@ class TypeScriptParser(BaseParser):
             fn_body_nodes = captures.get("fn_body", [])
 
             if fn_name_nodes and fn_def_nodes:
-                name = _node_text(fn_name_nodes[0], source_bytes)
-                params_text = _node_text(fn_params_nodes[0], source_bytes) if fn_params_nodes else "()"
+                name = node_text(fn_name_nodes[0], source_bytes)
+                params_text = node_text(fn_params_nodes[0], source_bytes) if fn_params_nodes else "()"
                 # Strip enclosing parens for signature display
                 if params_text.startswith("(") and params_text.endswith(")"):
                     params_text = params_text[1:-1]
-                return_text = _node_text(fn_return_nodes[0], source_bytes) if fn_return_nodes else None
+                return_text = node_text(fn_return_nodes[0], source_bytes) if fn_return_nodes else None
 
                 def_node = fn_def_nodes[0]
                 start_line = def_node.start_point[0] + 1
                 end_line = def_node.end_point[0] + 1
-                content = _node_text(def_node, source_bytes)
+                content = node_text(def_node, source_bytes)
                 docstring = _extract_jsdoc(def_node, source_bytes)
                 is_exported = name in exported_names or _is_exported_node(def_node, source_bytes)
                 signature = _build_ts_signature(name, params_text, return_text)
@@ -524,16 +504,16 @@ class TypeScriptParser(BaseParser):
             arrow_decl_nodes = captures.get("arrow_decl", [])
 
             if arrow_name_nodes and arrow_decl_nodes:
-                name = _node_text(arrow_name_nodes[0], source_bytes)
-                params_text = _node_text(arrow_params_nodes[0], source_bytes) if arrow_params_nodes else "()"
+                name = node_text(arrow_name_nodes[0], source_bytes)
+                params_text = node_text(arrow_params_nodes[0], source_bytes) if arrow_params_nodes else "()"
                 if params_text.startswith("(") and params_text.endswith(")"):
                     params_text = params_text[1:-1]
-                return_text = _node_text(arrow_return_nodes[0], source_bytes) if arrow_return_nodes else None
+                return_text = node_text(arrow_return_nodes[0], source_bytes) if arrow_return_nodes else None
 
                 decl_node = arrow_decl_nodes[0]
                 start_line = decl_node.start_point[0] + 1
                 end_line = decl_node.end_point[0] + 1
-                content = _node_text(decl_node, source_bytes)
+                content = node_text(decl_node, source_bytes)
                 docstring = _extract_jsdoc(decl_node, source_bytes)
                 is_exported = name in exported_names or _is_exported_node(decl_node, source_bytes)
                 signature = _build_ts_signature(name, params_text, return_text, is_arrow=True)
@@ -572,11 +552,11 @@ class TypeScriptParser(BaseParser):
             if not cls_name_nodes or not cls_def_nodes:
                 continue
 
-            name = _node_text(cls_name_nodes[0], source_bytes)
+            name = node_text(cls_name_nodes[0], source_bytes)
             def_node = cls_def_nodes[0]
             start_line = def_node.start_point[0] + 1
             end_line = def_node.end_point[0] + 1
-            content = _node_text(def_node, source_bytes)
+            content = node_text(def_node, source_bytes)
             docstring = _extract_jsdoc(def_node, source_bytes)
             is_exported = name in exported_names or _is_exported_node(def_node, source_bytes)
 
@@ -618,19 +598,19 @@ class TypeScriptParser(BaseParser):
                 if name_node is None:
                     continue
 
-                name = _node_text(name_node, source_bytes)
+                name = node_text(name_node, source_bytes)
                 params_text = ""
                 if params_node is not None:
-                    params_text = _node_text(params_node, source_bytes)
+                    params_text = node_text(params_node, source_bytes)
                     if params_text.startswith("(") and params_text.endswith(")"):
                         params_text = params_text[1:-1]
 
                 return_node = child.child_by_field_name("return_type")
-                return_text = _node_text(return_node, source_bytes) if return_node else None
+                return_text = node_text(return_node, source_bytes) if return_node else None
 
                 start_line = child.start_point[0] + 1
                 end_line = child.end_point[0] + 1
-                content = _node_text(child, source_bytes)
+                content = node_text(child, source_bytes)
                 docstring = _extract_jsdoc(child, source_bytes)
                 signature = f"{name}({params_text})"
                 if return_text is not None:
@@ -670,11 +650,11 @@ class TypeScriptParser(BaseParser):
             if not iface_name_nodes or not iface_def_nodes:
                 continue
 
-            name = _node_text(iface_name_nodes[0], source_bytes)
+            name = node_text(iface_name_nodes[0], source_bytes)
             def_node = iface_def_nodes[0]
             start_line = def_node.start_point[0] + 1
             end_line = def_node.end_point[0] + 1
-            content = _node_text(def_node, source_bytes)
+            content = node_text(def_node, source_bytes)
             docstring = _extract_jsdoc(def_node, source_bytes)
             is_exported = name in exported_names or _is_exported_node(def_node, source_bytes)
 
@@ -712,11 +692,11 @@ class TypeScriptParser(BaseParser):
             if not enum_name_nodes or not enum_def_nodes:
                 continue
 
-            name = _node_text(enum_name_nodes[0], source_bytes)
+            name = node_text(enum_name_nodes[0], source_bytes)
             def_node = enum_def_nodes[0]
             start_line = def_node.start_point[0] + 1
             end_line = def_node.end_point[0] + 1
-            content = _node_text(def_node, source_bytes)
+            content = node_text(def_node, source_bytes)
             docstring = _extract_jsdoc(def_node, source_bytes)
             is_exported = name in exported_names or _is_exported_node(def_node, source_bytes)
 
@@ -754,11 +734,11 @@ class TypeScriptParser(BaseParser):
             if not type_name_nodes or not type_def_nodes:
                 continue
 
-            name = _node_text(type_name_nodes[0], source_bytes)
+            name = node_text(type_name_nodes[0], source_bytes)
             def_node = type_def_nodes[0]
             start_line = def_node.start_point[0] + 1
             end_line = def_node.end_point[0] + 1
-            content = _node_text(def_node, source_bytes)
+            content = node_text(def_node, source_bytes)
             docstring = _extract_jsdoc(def_node, source_bytes)
             is_exported = name in exported_names or _is_exported_node(def_node, source_bytes)
 
@@ -793,7 +773,7 @@ class TypeScriptParser(BaseParser):
             if not import_source_nodes:
                 continue
 
-            source_text = _node_text(import_source_nodes[0], source_bytes)
+            source_text = node_text(import_source_nodes[0], source_bytes)
             # Strip quotes from module path
             module_path = source_text.strip("\"'`")
             is_relative = module_path.startswith(".")
@@ -826,16 +806,16 @@ class TypeScriptParser(BaseParser):
     ) -> None:
         """Recursively collect imported names from an import_clause subtree."""
         if node.type == "identifier":
-            names.append(_node_text(node, source_bytes))
+            names.append(node_text(node, source_bytes))
         elif node.type == "import_specifier":
             name_node = node.child_by_field_name("name")
             if name_node is not None:
-                names.append(_node_text(name_node, source_bytes))
+                names.append(node_text(name_node, source_bytes))
         elif node.type == "namespace_import":
             # import * as foo
             for child in node.children:
                 if child.type == "identifier":
-                    names.append(f"* as {_node_text(child, source_bytes)}")
+                    names.append(f"* as {node_text(child, source_bytes)}")
                     break
         else:
             for child in node.children:
@@ -855,7 +835,7 @@ class TypeScriptParser(BaseParser):
             if not call_name_nodes:
                 continue
 
-            name = _node_text(call_name_nodes[0], source_bytes)
+            name = node_text(call_name_nodes[0], source_bytes)
             if name != "require" or not call_args_nodes:
                 continue
 
@@ -863,7 +843,7 @@ class TypeScriptParser(BaseParser):
             # Get the first string argument
             for child in args_node.children:
                 if child.type == "string":
-                    module_path = _node_text(child, source_bytes).strip("\"'`")
+                    module_path = node_text(child, source_bytes).strip("\"'`")
                     line = call_expr_nodes[0].start_point[0] + 1 if call_expr_nodes else 0
                     imports.append(
                         ParsedImport(
@@ -879,41 +859,7 @@ class TypeScriptParser(BaseParser):
     # ── Call extraction ───────────────────────────────────────────
 
     def _extract_calls(self, tree, source_bytes: bytes) -> list[ParsedCall]:
-        calls: list[ParsedCall] = []
-        matches = self._call_query.matches(tree.root_node)
-
-        for _pattern_idx, captures in matches:
-            call_name: str | None = None
-            receiver: str | None = None
-            args_node = None
-
-            for capture_name, nodes in captures.items():
-                for n in nodes:
-                    if capture_name == "call_name":
-                        call_name = _node_text(n, source_bytes)
-                    elif capture_name == "call_attr":
-                        call_name = _node_text(n, source_bytes)
-                    elif capture_name == "call_receiver":
-                        receiver = _node_text(n, source_bytes)
-                    elif capture_name == "call_args":
-                        args_node = n
-
-            if call_name is not None:
-                call_expr_nodes = captures.get("call_expr", [])
-                call_node = call_expr_nodes[0] if call_expr_nodes else None
-                line_num = (call_node.start_point[0] + 1) if call_node else 0
-                arg_count = _count_args(args_node) if args_node else 0
-
-                calls.append(
-                    ParsedCall(
-                        callee_name=call_name,
-                        receiver=receiver,
-                        line=line_num,
-                        arg_count=arg_count,
-                    )
-                )
-
-        return calls
+        return extract_calls_from_matches(self._call_query, tree.root_node, source_bytes)
 
     # ── Heritage extraction ───────────────────────────────────────
 
@@ -928,7 +874,7 @@ class TypeScriptParser(BaseParser):
             if not cls_name_nodes:
                 continue
 
-            cls_name = _node_text(cls_name_nodes[0], source_bytes)
+            cls_name = node_text(cls_name_nodes[0], source_bytes)
 
             if cls_heritage_nodes:
                 pairs = _parse_class_heritage(cls_heritage_nodes[0], source_bytes)
@@ -951,7 +897,7 @@ class TypeScriptParser(BaseParser):
                 if not iface_name_nodes or not iface_def_nodes:
                     continue
 
-                iface_name = _node_text(iface_name_nodes[0], source_bytes)
+                iface_name = node_text(iface_name_nodes[0], source_bytes)
                 def_node = iface_def_nodes[0]
 
                 # Look for extends clause in the interface declaration
@@ -965,7 +911,7 @@ class TypeScriptParser(BaseParser):
                                         heritage.append(
                                             ParsedHeritage(
                                                 child_name=iface_name,
-                                                parent_name=_node_text(base, source_bytes),
+                                                parent_name=node_text(base, source_bytes),
                                                 kind="extends",
                                             )
                                         )
@@ -973,7 +919,7 @@ class TypeScriptParser(BaseParser):
                                     heritage.append(
                                         ParsedHeritage(
                                             child_name=iface_name,
-                                            parent_name=_node_text(type_child, source_bytes),
+                                            parent_name=node_text(type_child, source_bytes),
                                             kind="extends",
                                         )
                                     )

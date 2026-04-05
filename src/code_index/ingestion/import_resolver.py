@@ -7,7 +7,14 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from code_index.config import SUPPORTED_EXTENSIONS
+from code_index.config import (
+    CONFIDENCE_FUZZY_GLOBAL,
+    CONFIDENCE_IMPORT_RESOLVED,
+    CONFIDENCE_SAME_FILE,
+    EdgeType,
+    SUPPORTED_EXTENSIONS,
+    TS_EXTENSIONS,
+)
 from code_index.graph.models import Edge, KnowledgeGraph, Node, make_node_id
 from code_index.ingestion.parser_base import ParsedImport, ParseResult
 
@@ -74,7 +81,7 @@ class SymbolTable:
             for node_id in self._node_index.get(name, []):
                 node = graph.get_node(node_id)
                 if node is not None and node.file_path == from_file:
-                    results.append((node.id, "same-file", 1.0))
+                    results.append((node.id, "same-file", CONFIDENCE_SAME_FILE))
             if results:
                 return results
 
@@ -85,7 +92,7 @@ class SymbolTable:
             for node_id in self._node_index.get(original_name, []):
                 node = graph.get_node(node_id)
                 if node is not None and node.file_path == source_file:
-                    results.append((node.id, "import-resolved", 0.8))
+                    results.append((node.id, "import-resolved", CONFIDENCE_IMPORT_RESOLVED))
             if results:
                 return results
 
@@ -93,7 +100,7 @@ class SymbolTable:
         for node_id in self._node_index.get(name, []):
             node = graph.get_node(node_id)
             if node is not None:
-                results.append((node.id, "fuzzy-global", 0.5))
+                results.append((node.id, "fuzzy-global", CONFIDENCE_FUZZY_GLOBAL))
 
         return results
 
@@ -268,7 +275,7 @@ def resolve_imports(
                 Edge(
                     source_id=source_node_id,
                     target_id=target_node_id,
-                    type="IMPORTS",
+                    type=EdgeType.IMPORTS,
                     confidence=1.0,
                     reason="import-resolved",
                 )
@@ -352,7 +359,7 @@ def _try_python_candidates(
 # TypeScript / JavaScript import resolver
 # ---------------------------------------------------------------------------
 
-_TS_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
+_TS_EXTENSIONS = TS_EXTENSIONS
 
 
 def resolve_typescript_import(

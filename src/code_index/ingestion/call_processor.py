@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from code_index.config import CALLABLE_LABELS, CONFIDENCE_AMBIGUOUS_MAX, EdgeType
 from code_index.graph.models import Edge, KnowledgeGraph, Node
 from code_index.ingestion.import_resolver import SymbolTable
 from code_index.ingestion.parser_base import ParseResult
-
-CALLABLE_KINDS = {"Function", "Method", "Class"}
 
 
 def _pick_best_candidate(
@@ -71,7 +70,7 @@ def _pick_best_candidate(
     # Give up on disambiguation — take the first at highest confidence
     # but lower the confidence to indicate ambiguity
     node_id, reason, confidence = sorted_cands[0]
-    return (node_id, "ambiguous-best", min(confidence, 0.5))
+    return (node_id, "ambiguous-best", min(confidence, CONFIDENCE_AMBIGUOUS_MAX))
 
 
 def _find_enclosing_function(
@@ -92,7 +91,7 @@ def _find_enclosing_function(
     for node in graph.iter_nodes():
         if node.file_path != file_path:
             continue
-        if node.label not in ("Function", "Method"):
+        if node.label not in CALLABLE_LABELS:
             continue
         if node.start_line is None or node.end_line is None:
             continue
@@ -169,7 +168,7 @@ def process_calls(
             callable_candidates: list[tuple[str, str, float]] = []
             for node_id, reason, confidence in candidates:
                 node = graph.get_node(node_id)
-                if node is not None and node.label in CALLABLE_KINDS:
+                if node is not None and node.label in CALLABLE_LABELS:
                     callable_candidates.append((node_id, reason, confidence))
 
             # --- Step 4: pick the best candidate ----------------------------
@@ -198,7 +197,7 @@ def process_calls(
                 Edge(
                     source_id=caller_node.id,
                     target_id=callee_node_id,
-                    type="CALLS",
+                    type=EdgeType.CALLS,
                     confidence=confidence,
                     reason=reason,
                 )

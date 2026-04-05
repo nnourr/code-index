@@ -7,6 +7,15 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Callable
 
+from code_index.config import (
+    EdgeType,
+    NodeLabel,
+    PROCESS_MAX_BRANCHING,
+    PROCESS_MAX_PROCESSES,
+    PROCESS_MAX_TRACE_DEPTH,
+    PROCESS_MIN_STEPS,
+    SYMBOL_LABELS,
+)
 from code_index.graph.models import Edge, KnowledgeGraph, Node, make_node_id
 
 # ── Name patterns that suggest an entry point ──────────────────────────
@@ -27,10 +36,10 @@ _ENTRY_PATTERN = re.compile(
 
 @dataclass
 class ProcessConfig:
-    max_trace_depth: int = 12
-    max_branching: int = 8
-    max_processes: int = 500
-    min_steps: int = 2
+    max_trace_depth: int = PROCESS_MAX_TRACE_DEPTH
+    max_branching: int = PROCESS_MAX_BRANCHING
+    max_processes: int = PROCESS_MAX_PROCESSES
+    min_steps: int = PROCESS_MIN_STEPS
 
 
 # ── Helpers ─────────────────────────────────────────────────────────────
@@ -119,7 +128,7 @@ def _build_import_adjacency(
     """
     # file_path -> [symbol node ids in that file]
     file_symbols: dict[str, list[str]] = defaultdict(list)
-    symbol_labels = {"Function", "Class", "Method", "Interface"}
+    symbol_labels = SYMBOL_LABELS
 
     for node in graph.iter_nodes():
         if node.label in symbol_labels and node.file_path:
@@ -133,7 +142,7 @@ def _build_import_adjacency(
 
     # Build file-level import graph: source_file_path -> [target_file_paths]
     file_imports: dict[str, list[str]] = defaultdict(list)
-    for edge in graph.get_edges_by_type("IMPORTS"):
+    for edge in graph.get_edges_by_type(EdgeType.IMPORTS):
         src_path = file_id_to_path.get(edge.source_id)
         tgt_path = file_id_to_path.get(edge.target_id)
         if src_path and tgt_path:
@@ -212,7 +221,7 @@ def detect_processes(
     calls_out: dict[str, list[str]] = defaultdict(list)
     calls_in: dict[str, list[str]] = defaultdict(list)
 
-    for edge in graph.get_edges_by_type("CALLS"):
+    for edge in graph.get_edges_by_type(EdgeType.CALLS):
         calls_out[edge.source_id].append(edge.target_id)
         calls_in[edge.target_id].append(edge.source_id)
 
@@ -292,7 +301,7 @@ def detect_processes(
     # ------------------------------------------------------------------
     all_symbol_ids = set()
     for node in graph.iter_nodes():
-        if node.label in ("Function", "Class", "Method", "Interface"):
+        if node.label in SYMBOL_LABELS:
             all_symbol_ids.add(node.id)
 
     still_uncovered = all_symbol_ids - covered_nodes
@@ -340,7 +349,7 @@ def detect_processes(
 
         process_name = f"{entry_node.name} -> {terminal_node.name}"
         process_id = make_node_id(
-            file_path="", name=process_name, label="Process", start_line=None
+            file_path="", name=process_name, label=NodeLabel.PROCESS, start_line=None
         )
 
         # Determine process type
@@ -357,7 +366,7 @@ def detect_processes(
         process_node = Node(
             id=process_id,
             name=process_name,
-            label="Process",
+            label=NodeLabel.PROCESS,
             process_type=process_type,
             step_count=len(trace),
             entry_point_id=trace[0],
@@ -373,7 +382,7 @@ def detect_processes(
                 Edge(
                     source_id=process_id,
                     target_id=node_id,
-                    type="STEP_IN_PROCESS",
+                    type=EdgeType.STEP_IN_PROCESS,
                     step=step_idx,
                 )
             )

@@ -5,38 +5,27 @@ from __future__ import annotations
 from pathlib import Path
 
 import tree_sitter_python as tspython
-from tree_sitter import Language, Parser, Query, QueryCursor
+from tree_sitter import Language, Parser
 
 from code_index.ingestion.parser_base import (
     BaseParser,
+    MatchableQuery,
     ParsedCall,
     ParsedHeritage,
     ParsedImport,
     ParsedSymbol,
     ParseResult,
+    count_call_args,
+    extract_calls_from_matches,
+    node_text,
 )
 
 PY_LANGUAGE = Language(tspython.language())
 
 
-def _make_query(lang: Language, pattern: str) -> Query:
-    """Create a tree-sitter Query using the v0.25+ constructor API."""
-    return Query(lang, pattern)
-
-
-class _MatchableQuery:
-    """Thin wrapper giving Query objects a .matches(node) convenience method."""
-
-    def __init__(self, lang: Language, pattern: str) -> None:
-        self._query = _make_query(lang, pattern)
-
-    def matches(self, node):
-        return QueryCursor(self._query).matches(node)
-
-
 # ── Tree-sitter queries ──────────────────────────────────────────────
 
-FUNCTION_QUERY = _MatchableQuery(
+FUNCTION_QUERY = MatchableQuery(
     PY_LANGUAGE,
     """
     (function_definition
@@ -47,7 +36,7 @@ FUNCTION_QUERY = _MatchableQuery(
     """,
 )
 
-CLASS_QUERY = _MatchableQuery(
+CLASS_QUERY = MatchableQuery(
     PY_LANGUAGE,
     """
     (class_definition
@@ -57,7 +46,7 @@ CLASS_QUERY = _MatchableQuery(
     """,
 )
 
-IMPORT_QUERY = _MatchableQuery(
+IMPORT_QUERY = MatchableQuery(
     PY_LANGUAGE,
     """
     [
@@ -67,7 +56,7 @@ IMPORT_QUERY = _MatchableQuery(
     """,
 )
 
-CALL_QUERY = _MatchableQuery(
+CALL_QUERY = MatchableQuery(
     PY_LANGUAGE,
     """
     (call
@@ -81,7 +70,7 @@ CALL_QUERY = _MatchableQuery(
     """,
 )
 
-DECORATOR_QUERY = _MatchableQuery(
+DECORATOR_QUERY = MatchableQuery(
     PY_LANGUAGE,
     """
     (decorator) @decorator
@@ -90,11 +79,6 @@ DECORATOR_QUERY = _MatchableQuery(
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
-
-
-def _node_text(node, source_bytes: bytes) -> str:
-    """Return the source text for a tree-sitter node."""
-    return source_bytes[node.start_byte : node.end_byte].decode("utf-8")
 
 
 def _extract_docstring(body_node, source_bytes: bytes) -> str | None:
@@ -107,7 +91,7 @@ def _extract_docstring(body_node, source_bytes: bytes) -> str | None:
     if first.type == "expression_statement":
         expr = first.child(0)
         if expr is not None and expr.type == "string":
-            raw = _node_text(expr, source_bytes)
+            raw = node_text(expr, source_bytes)
             # Strip triple-quote delimiters
             for delim in ('"""', "'''"):
                 if raw.startswith(delim) and raw.endswith(delim):
@@ -125,9 +109,9 @@ def _build_signature(
     fn_node, name_node, params_node, return_node, source_bytes: bytes
 ) -> str:
     """Build a human-readable signature string."""
-    sig = f"def {_node_text(name_node, source_bytes)}({_node_text(params_node, source_bytes)})"
+    sig = f"def {node_text(name_node, source_bytes)}({node_text(params_node, source_bytes)})"
     if return_node is not None:
-        sig += f" -> {_node_text(return_node, source_bytes)}"
+        sig += f" -> {node_text(return_node, source_bytes)}"
     return sig
 
 
@@ -144,14 +128,14 @@ def _detect_all_exports(tree, source_bytes: bytes) -> set[str] | None:
                 if (
                     left is not None
                     and left.type == "identifier"
-                    and _node_text(left, source_bytes) == "__all__"
+                    and node_text(left, source_bytes) == "__all__"
                     and right is not None
                     and right.type == "list"
                 ):
                     names: set[str] = set()
                     for el in right.children:
                         if el.type == "string":
-                            raw = _node_text(el, source_bytes)
+                            raw = node_text(el, source_bytes)
                             # Strip quotes
                             name = raw.strip("\"'")
                             if name:
@@ -159,14 +143,6 @@ def _detect_all_exports(tree, source_bytes: bytes) -> set[str] | None:
                     return names
     return None
 
-
-def _count_args(args_node) -> int:
-    """Count the number of arguments in a call's argument_list."""
-    count = 0
-    for child in args_node.children:
-        if child.type not in ("(", ")", ","):
-            count += 1
-    return count
 
 
 # ── Parser ────────────────────────────────────────────────────────────
@@ -259,7 +235,7 @@ class PythonParser(BaseParser):
         name_node = node.child_by_field_name("name")
         if name_node is None:
             return None
-        name = _node_text(name_node, source_bytes)
+        name = node_text(name_node, source_bytes)
 
         # Determine kind
         if node.type == "class_definition":
@@ -273,7 +249,7 @@ class PythonParser(BaseParser):
         outer = decorated_node if decorated_node is not None else node
         start_line = outer.start_point[0] + 1
         end_line = outer.end_point[0] + 1
-        content = _node_text(outer, source_bytes)
+        content = node_text(outer, source_bytes)
 
         # Signature
         signature: str | None = None
@@ -338,7 +314,7 @@ class PythonParser(BaseParser):
 
         for child in node.children:
             if child.type == "dotted_name":
-                module = _node_text(child, source_bytes)
+                module = node_text(child, source_bytes)
                 results.append(
                     ParsedImport(
                         module_path=module,
@@ -352,8 +328,8 @@ class PythonParser(BaseParser):
                 dotted = child.child_by_field_name("name")
                 alias_node = child.child_by_field_name("alias")
                 if dotted is not None:
-                    module = _node_text(dotted, source_bytes)
-                    alias = _node_text(alias_node, source_bytes) if alias_node else None
+                    module = node_text(dotted, source_bytes)
+                    alias = node_text(alias_node, source_bytes) if alias_node else None
                     results.append(
                         ParsedImport(
                             module_path=module,
@@ -379,18 +355,18 @@ class PythonParser(BaseParser):
         for child in node.children:
             if child.type == "relative_import":
                 is_relative = True
-                module_path = _node_text(child, source_bytes)
+                module_path = node_text(child, source_bytes)
                 break
             if child.type == "dotted_name":
-                module_path = _node_text(child, source_bytes)
+                module_path = node_text(child, source_bytes)
                 break
 
         if module_name_node is not None:
-            module_path = _node_text(module_name_node, source_bytes)
+            module_path = node_text(module_name_node, source_bytes)
             # Check for leading dots in siblings
             for child in node.children:
                 if child.type == "import_prefix":
-                    prefix = _node_text(child, source_bytes)
+                    prefix = node_text(child, source_bytes)
                     is_relative = len(prefix.strip()) > 0 or "." in prefix
                     module_path = prefix + module_path
                     break
@@ -398,7 +374,7 @@ class PythonParser(BaseParser):
         # If no module name, check for dots alone (from . import X)
         if not module_path:
             for child in node.children:
-                text = _node_text(child, source_bytes)
+                text = node_text(child, source_bytes)
                 if child.type == "import_prefix" or text.startswith("."):
                     is_relative = True
                     module_path = text
@@ -414,14 +390,14 @@ class PythonParser(BaseParser):
 
         for child in node.children:
             if child.type == "dotted_name" and child != module_name_node:
-                imported_names.append(_node_text(child, source_bytes))
+                imported_names.append(node_text(child, source_bytes))
             elif child.type == "aliased_import":
                 name_node = child.child_by_field_name("name")
                 alias_node = child.child_by_field_name("alias")
                 if name_node is not None:
-                    imported_names.append(_node_text(name_node, source_bytes))
+                    imported_names.append(node_text(name_node, source_bytes))
                 if alias_node is not None:
-                    alias = _node_text(alias_node, source_bytes)
+                    alias = node_text(alias_node, source_bytes)
             elif child.type == "wildcard_import":
                 imported_names.append("*")
 
@@ -438,41 +414,7 @@ class PythonParser(BaseParser):
     # ── Call extraction ────────────────────────────────────────────
 
     def _extract_calls(self, tree, source_bytes: bytes) -> list[ParsedCall]:
-        calls: list[ParsedCall] = []
-        matches = CALL_QUERY.matches(tree.root_node)
-
-        for _pattern_idx, captures in matches:
-            call_name: str | None = None
-            receiver: str | None = None
-            args_node = None
-
-            for capture_name, nodes in captures.items():
-                for n in nodes:
-                    if capture_name == "call_name":
-                        call_name = _node_text(n, source_bytes)
-                    elif capture_name == "call_attr":
-                        call_name = _node_text(n, source_bytes)
-                    elif capture_name == "call_receiver":
-                        receiver = _node_text(n, source_bytes)
-                    elif capture_name == "call_args":
-                        args_node = n
-
-            if call_name is not None:
-                line = captures.get("call_expr", [None])
-                call_node = line[0] if line else None
-                line_num = (call_node.start_point[0] + 1) if call_node else 0
-                arg_count = _count_args(args_node) if args_node else 0
-
-                calls.append(
-                    ParsedCall(
-                        callee_name=call_name,
-                        receiver=receiver,
-                        line=line_num,
-                        arg_count=arg_count,
-                    )
-                )
-
-        return calls
+        return extract_calls_from_matches(CALL_QUERY, tree.root_node, source_bytes)
 
     # ── Heritage extraction ────────────────────────────────────────
 
@@ -487,14 +429,14 @@ class PythonParser(BaseParser):
             for capture_name, nodes in captures.items():
                 for n in nodes:
                     if capture_name == "cls_name":
-                        cls_name = _node_text(n, source_bytes)
+                        cls_name = node_text(n, source_bytes)
                     elif capture_name == "cls_bases":
                         bases_node = n
 
             if cls_name is not None and bases_node is not None:
                 for child in bases_node.children:
                     if child.type in ("identifier", "dotted_name", "attribute"):
-                        parent_name = _node_text(child, source_bytes)
+                        parent_name = node_text(child, source_bytes)
                         heritage.append(
                             ParsedHeritage(
                                 child_name=cls_name,

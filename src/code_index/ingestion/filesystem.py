@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pathspec
 
-from code_index.config import SUPPORTED_EXTENSIONS
+from code_index.config import EdgeType, SUPPORTED_EXTENSIONS
 from code_index.graph.models import Edge, Node, make_node_id
 
 # Directories that are always skipped regardless of .gitignore.
@@ -360,7 +360,7 @@ def create_file_folder_nodes(
         if parent != rel_folder:  # not the root "."
             parent_id = _ensure_folder(parent)
             edges.append(
-                Edge(source_id=parent_id, target_id=node_id, type="CONTAINS")
+                Edge(source_id=parent_id, target_id=node_id, type=EdgeType.CONTAINS)
             )
 
         return node_id
@@ -383,7 +383,7 @@ def create_file_folder_nodes(
         # Ensure parent folder node and add CONTAINS edge.
         folder_id = _ensure_folder(rel_path.parent)
         edges.append(
-            Edge(source_id=folder_id, target_id=file_id, type="CONTAINS")
+            Edge(source_id=folder_id, target_id=file_id, type=EdgeType.CONTAINS)
         )
 
     return nodes, edges
