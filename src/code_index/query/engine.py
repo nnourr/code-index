@@ -11,7 +11,7 @@ from pathlib import Path
 
 from code_index import config
 from code_index.embeddings.engine import EmbeddingEngine
-from code_index.graph.models import Node
+from code_index.graph.models import KnowledgeGraph, Node
 from code_index.query.fulltext import search_fulltext
 from code_index.query.hybrid import merge_with_rrf
 from code_index.query.semantic import search_semantic
@@ -47,6 +47,13 @@ class QueryEngine:
     ) -> None:
         self.db = db
         self.embeddings = embeddings
+        self._graph: KnowledgeGraph | None = None
+
+    def _get_graph(self) -> KnowledgeGraph:
+        """Lazy-load the in-memory graph for fast BFS operations."""
+        if self._graph is None:
+            self._graph = self.db.load_graph_to_memory()
+        return self._graph
 
     # ── Main search ────────────────────────────────────────────────
 
@@ -284,7 +291,8 @@ class QueryEngine:
                 "affected_processes": [],
             }
 
-        _MAX_VISITED = 200  # cap to keep latency bounded
+        graph = self._get_graph()
+        _SKIP_TYPES = frozenset({"MEMBER_OF", "STEP_IN_PROCESS", "CONTAINS"})
 
         visited: set[str] = {root.id}
         frontier: list[str] = [root.id]
@@ -297,18 +305,13 @@ class QueryEngine:
             level_nodes: list[dict] = []
 
             for node_id in frontier:
-                if len(visited) >= _MAX_VISITED:
-                    break
-
-                if direction == "upstream":
-                    edges = self.db.get_edges_to(node_id)
-                else:
-                    edges = self.db.get_edges_from(node_id)
+                edges = (
+                    graph.get_edges_to(node_id)
+                    if direction == "upstream"
+                    else graph.get_edges_from(node_id)
+                )
 
                 for edge in edges:
-                    if len(visited) >= _MAX_VISITED:
-                        break
-
                     neighbour_id = (
                         edge.source_id if direction == "upstream" else edge.target_id
                     )
@@ -316,14 +319,13 @@ class QueryEngine:
                         continue
                     if edge.confidence < min_confidence:
                         continue
-                    if edge.type in ("MEMBER_OF", "STEP_IN_PROCESS", "CONTAINS"):
+                    if edge.type in _SKIP_TYPES:
                         continue
 
-                    neighbour = self.db.get_node_by_id(neighbour_id)
+                    neighbour = graph.get_node(neighbour_id)
                     if neighbour is None:
                         continue
 
-                    # Skip test files unless requested.
                     if not include_tests and neighbour.file_path:
                         fp_lower = neighbour.file_path.lower()
                         if "test" in fp_lower or "spec" in fp_lower:
@@ -342,10 +344,10 @@ class QueryEngine:
                         }
                     )
 
-                    # Collect process participation inline (avoid second pass)
-                    for pe in self.db.get_edges_to(neighbour_id, edge_type="STEP_IN_PROCESS"):
-                        if pe.source_id not in seen_processes:
-                            proc = self.db.get_node_by_id(pe.source_id)
+                    # Collect process participation inline
+                    for pe in graph.get_edges_to(neighbour_id):
+                        if pe.type == "STEP_IN_PROCESS" and pe.source_id not in seen_processes:
+                            proc = graph.get_node(pe.source_id)
                             if proc is not None:
                                 seen_processes.add(proc.id)
                                 affected_processes.append(
