@@ -45,11 +45,22 @@ class EmbeddingEngine:
     # ── Model management ───────────────────────────────────────────
 
     def load_model(self) -> None:
-        """Lazy-load the sentence-transformers model."""
+        """Lazy-load the sentence-transformers model.
+
+        On first call the model is downloaded from Hugging Face Hub and cached
+        locally.  All subsequent loads use the cache and never contact HF Hub.
+        """
         from sentence_transformers import SentenceTransformer
 
         logger.info("Loading embedding model: %s", self.model_name)
-        self.model = SentenceTransformer(self.model_name)
+        try:
+            self.model = SentenceTransformer(
+                self.model_name, local_files_only=True
+            )
+        except OSError:
+            logger.info("Model not cached — downloading from Hugging Face Hub")
+            self.model = SentenceTransformer(self.model_name)
+
 
     def embed_texts(self, texts: list[str]) -> np.ndarray:
         """Batch-embed *texts*.
