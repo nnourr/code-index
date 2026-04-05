@@ -11,16 +11,26 @@ from code_index.graph.models import Edge, KnowledgeGraph, Node, make_node_id
 
 # ── Name patterns that suggest an entry point ──────────────────────────
 _ENTRY_PATTERN = re.compile(
-    r"(^handle|^on[A-Z]|Controller$|^main$|^run$|^start$|^execute$)", re.IGNORECASE
+    r"("
+    r"^handle|^on[A-Z]|^process_|^do_|^perform_|^dispatch"
+    r"|Controller$|Handler$|Service$|View$"
+    r"|^main$|^run$|^start$|^execute$|^app$"
+    r"|^get_|^post_|^put_|^delete_|^patch_"  # HTTP methods
+    r"|^api_|^route_|^endpoint_|^view_"
+    r"|^webhook|^task_|^worker_|^consume"
+    r"|^test_|^setup$|^teardown$"  # test entry points
+    r"|^create_|^update_|^delete_|^list_"  # CRUD
+    r")",
+    re.IGNORECASE,
 )
 
 
 @dataclass
 class ProcessConfig:
-    max_trace_depth: int = 10
-    max_branching: int = 4
-    max_processes: int = 75
-    min_steps: int = 3
+    max_trace_depth: int = 12
+    max_branching: int = 8
+    max_processes: int = 500
+    min_steps: int = 2
 
 
 # ── Public API ──────────────────────────────────────────────────────────
@@ -61,19 +71,29 @@ def detect_processes(
     # ------------------------------------------------------------------
     entry_scores: list[tuple[str, int]] = []
     for nid in callable_ids:
-        if calls_in.get(nid):
-            continue  # has internal callers -> not an entry point
         node = graph.get_node(nid)
         if node is None:
             continue
+
+        internal_callers = len(calls_in.get(nid, []))
         score = 0
+
+        # No internal callers = strong entry point signal
+        if internal_callers == 0:
+            score += 4
+        elif internal_callers <= 2:
+            score += 1  # few callers — still potentially an entry point
+
         if node.is_exported:
             score += 3
         if _ENTRY_PATTERN.search(node.name):
             score += 2
         if node.signature and "@" in (node.docstring or ""):
             score += 1  # heuristic: decorated
-        entry_scores.append((nid, score))
+
+        # Only consider nodes with some entry-point signal
+        if score >= 3:
+            entry_scores.append((nid, score))
 
     # Sort by score descending (stable sort keeps discovery order for ties)
     entry_scores.sort(key=lambda pair: pair[1], reverse=True)

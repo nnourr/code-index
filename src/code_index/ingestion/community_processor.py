@@ -13,7 +13,7 @@ import networkx as nx
 from code_index.graph.models import Edge, KnowledgeGraph, Node, make_node_id
 
 _SYMBOL_LABELS = frozenset({"Function", "Class", "Method", "Interface"})
-_STRUCTURAL_EDGE_TYPES = frozenset({"CALLS", "EXTENDS", "IMPLEMENTS"})
+_STRUCTURAL_EDGE_TYPES = frozenset({"CALLS", "EXTENDS", "IMPLEMENTS", "IMPORTS"})
 _LARGE_THRESHOLD = 10_000
 _TIMEOUT_SECONDS = 60
 
@@ -51,11 +51,14 @@ def _build_networkx_graph(graph: KnowledgeGraph) -> tuple[nx.Graph, dict[str, No
             continue
         G.add_edge(edge.source_id, edge.target_id)
 
+    # Keep degree-0 nodes in the graph so they can be assigned to communities
+    # via connected-component or singleton handling. Only prune truly isolated
+    # nodes (degree 0) from the clustering input — degree-1 nodes still carry
+    # useful signal about which cluster they attach to.
     if large:
-        to_remove = [n for n, deg in G.degree() if deg <= 1]
-        G.remove_nodes_from(to_remove)
-        for nid in to_remove:
-            symbol_nodes.pop(nid, None)
+        isolated = [n for n, deg in G.degree() if deg == 0]
+        G.remove_nodes_from(isolated)
+        # Don't remove from symbol_nodes — we'll assign them later
 
     return G, symbol_nodes
 
@@ -79,7 +82,7 @@ def _run_community_detection(G: nx.Graph, large: bool) -> list[set[str]]:
         try:
             from cdlib import algorithms  # type: ignore[import-untyped]
 
-            resolution = 2.0 if large else 1.0
+            resolution = 1.0 if large else 0.8
             result = algorithms.leiden(G, resolution_parameter=resolution)
             communities_list = [set(c) for c in result.communities]
         except Exception:
@@ -237,6 +240,48 @@ def process_communities(
                 confidence=1.0,
             )
             member_of_edges.append(edge)
+
+    # ------------------------------------------------------------------
+    # Assign orphan symbols to nearest community by file path.
+    # Symbols not in the NX graph (e.g. isolated nodes) get assigned to
+    # the community whose members most frequently share their directory.
+    # ------------------------------------------------------------------
+    assigned_ids = {e.source_id for e in member_of_edges}
+    orphans = [n for nid, n in symbol_nodes.items() if nid not in assigned_ids]
+
+    if orphans and community_nodes:
+        # Build dir -> community_id mapping from existing memberships
+        dir_to_community: dict[str, Counter] = {}
+        for edge in member_of_edges:
+            node = symbol_nodes.get(edge.source_id)
+            if node and node.file_path:
+                d = os.path.dirname(node.file_path)
+                if d not in dir_to_community:
+                    dir_to_community[d] = Counter()
+                dir_to_community[d][edge.target_id] += 1
+
+        for orphan in orphans:
+            if not orphan.file_path:
+                continue
+            d = os.path.dirname(orphan.file_path)
+            # Try exact dir match, then parent dir
+            for candidate_dir in [d, os.path.dirname(d)]:
+                if candidate_dir in dir_to_community:
+                    best_community = dir_to_community[candidate_dir].most_common(1)[0][0]
+                    member_of_edges.append(
+                        Edge(
+                            source_id=orphan.id,
+                            target_id=best_community,
+                            type="MEMBER_OF",
+                            confidence=0.6,
+                            reason="file-proximity",
+                        )
+                    )
+                    # Update the community's symbol count
+                    for cn in community_nodes:
+                        if cn.id == best_community and cn.symbol_count is not None:
+                            cn.symbol_count += 1
+                    break
 
     if on_progress is not None:
         on_progress("communities_created")
