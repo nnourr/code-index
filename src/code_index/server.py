@@ -309,7 +309,8 @@ async def main() -> None:
             return json.dumps({"error": str(exc)})
 
     async with stdio_server() as (read, write):
-        await server.run(read, write)
+        init_options = server.create_initialization_options()
+        await server.run(read, write, init_options)
 
 
 if __name__ == "__main__":

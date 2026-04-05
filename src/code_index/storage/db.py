@@ -307,12 +307,24 @@ class IndexDatabase:
         self.conn.execute("INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild');")
         self.conn.commit()
 
+    @staticmethod
+    def _sanitize_fts_query(query: str) -> str:
+        """Convert natural language query to FTS5 OR-query of individual terms."""
+        import re
+        # Strip anything that isn't alphanumeric/underscore/whitespace
+        tokens = re.findall(r"\w+", query.lower())
+        if not tokens:
+            return query
+        # Quote each token to avoid FTS5 syntax errors, join with OR
+        return " OR ".join(f'"{t}"' for t in tokens)
+
     def search_fts(self, query: str, limit: int = 20) -> list[dict]:
         """Search the FTS index.
 
         Returns a list of dicts with keys ``node_id``, ``rank``, and ``snippet``.
         """
         assert self.conn is not None
+        fts_query = self._sanitize_fts_query(query)
         rows = self.conn.execute(
             """
             SELECT n.id AS node_id, nodes_fts.rank AS rank,
@@ -323,7 +335,7 @@ class IndexDatabase:
             ORDER BY nodes_fts.rank
             LIMIT ?
             """,
-            (query, limit),
+            (fts_query, limit),
         ).fetchall()
         return [
             {"node_id": r["node_id"], "rank": r["rank"], "snippet": r["snippet"]}

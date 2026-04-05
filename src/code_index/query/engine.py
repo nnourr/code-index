@@ -91,7 +91,7 @@ class QueryEngine:
             if node is None:
                 continue
             symbol = node_to_dict(node, include_content=include_content)
-            symbol["rrf_score"] = hit.get("score", 0.0)
+            symbol["rrf_score"] = hit.get("rrf_score", 0.0)
 
             procs = collect_process_participation(self.db, node.id)
             symbol["processes"] = procs
@@ -223,6 +223,9 @@ class QueryEngine:
                 return data
             if isinstance(data, dict) and "repos" in data:
                 return data["repos"]
+            if isinstance(data, dict):
+                # Registry is a flat dict keyed by repo name
+                return [{"name": k, **v} for k, v in data.items()]
             return []
         except (json.JSONDecodeError, OSError) as exc:
             logger.warning("Failed to read registry: %s", exc)
