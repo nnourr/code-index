@@ -33,6 +33,77 @@ class ProcessConfig:
     min_steps: int = 2
 
 
+# ── Helpers ─────────────────────────────────────────────────────────────
+
+
+def _bfs_traces(
+    entry_id: str,
+    calls_out: dict[str, list[str]],
+    cfg: ProcessConfig,
+) -> list[list[str]]:
+    """BFS from *entry_id*, return all traces of length >= min_steps."""
+    traces: list[list[str]] = []
+    queue: list[tuple[str, list[str]]] = [(entry_id, [entry_id])]
+    max_traces = cfg.max_branching * 3
+
+    while queue and len(traces) < max_traces:
+        current, path = queue.pop(0)
+        callees = calls_out.get(current, [])
+
+        if not callees or len(path) >= cfg.max_trace_depth:
+            if len(path) >= cfg.min_steps:
+                traces.append(path)
+        else:
+            for callee in callees[: cfg.max_branching]:
+                if callee not in path:  # avoid cycles
+                    queue.append((callee, path + [callee]))
+
+    return traces
+
+
+def _trace_through_node(
+    node_id: str,
+    calls_out: dict[str, list[str]],
+    calls_in: dict[str, list[str]],
+    cfg: ProcessConfig,
+) -> list[str] | None:
+    """Build a trace that passes through *node_id*.
+
+    Walks backward to find a root, then forward to find a terminal.
+    """
+    # Walk backward (up to half the max depth) to find a root
+    backward: list[str] = [node_id]
+    visited: set[str] = {node_id}
+    current = node_id
+    for _ in range(cfg.max_trace_depth // 2):
+        callers = calls_in.get(current, [])
+        if not callers:
+            break
+        parent = callers[0]
+        if parent in visited:
+            break
+        backward.insert(0, parent)
+        visited.add(parent)
+        current = parent
+
+    # Walk forward from node_id
+    forward: list[str] = []
+    current = node_id
+    for _ in range(cfg.max_trace_depth // 2):
+        callees = calls_out.get(current, [])
+        if not callees:
+            break
+        child = next((c for c in callees if c not in visited), None)
+        if child is None:
+            break
+        forward.append(child)
+        visited.add(child)
+        current = child
+
+    trace = backward + forward
+    return trace if len(trace) >= cfg.min_steps else None
+
+
 # ── Public API ──────────────────────────────────────────────────────────
 
 
@@ -99,61 +170,52 @@ def detect_processes(
     entry_scores.sort(key=lambda pair: pair[1], reverse=True)
 
     # ------------------------------------------------------------------
-    # 3. BFS trace from each entry point
+    # 3. BFS trace from top entry points (quality pass)
     # ------------------------------------------------------------------
     all_traces: list[list[str]] = []
+    covered_nodes: set[str] = set()
 
-    for entry_id, _score in entry_scores:
-        if len(all_traces) >= cfg.max_processes:
-            break
-
-        traces: list[list[str]] = []
-        queue: list[tuple[str, list[str]]] = [(entry_id, [entry_id])]
-        max_traces_per_entry = cfg.max_branching * 3
-
-        while queue and len(traces) < max_traces_per_entry:
-            current, path = queue.pop(0)
-            callees = calls_out.get(current, [])
-
-            if not callees or len(path) >= cfg.max_trace_depth:
-                if len(path) >= cfg.min_steps:
-                    traces.append(path)
-            else:
-                for callee in callees[: cfg.max_branching]:
-                    if callee not in path:  # avoid cycles
-                        queue.append((callee, path + [callee]))
-
+    for entry_id, _score in entry_scores[:cfg.max_processes]:
+        traces = _bfs_traces(entry_id, calls_out, cfg)
         all_traces.extend(traces)
+        for t in traces:
+            covered_nodes.update(t)
 
         if on_progress is not None:
             on_progress(len(all_traces))
 
     # ------------------------------------------------------------------
-    # 4. Deduplicate: drop subset traces, keep longest per (entry, terminal)
+    # 3b. Coverage pass: pick up uncovered nodes
     # ------------------------------------------------------------------
-    # Remove strict subsets
-    trace_sets = [set(t) for t in all_traces]
-    non_subset: list[list[str]] = []
-    for i, trace in enumerate(all_traces):
-        is_subset = False
-        for j, other in enumerate(all_traces):
-            if i != j and len(other) > len(trace) and trace_sets[i] <= trace_sets[j]:
-                is_subset = True
-                break
-        if not is_subset:
-            non_subset.append(trace)
+    # For nodes in the call graph that aren't in any trace yet,
+    # find the best trace through them.
+    uncovered = callable_ids - covered_nodes
+    # Sort uncovered by outgoing call count (more connected = more valuable)
+    uncovered_ranked = sorted(
+        uncovered,
+        key=lambda nid: len(calls_out.get(nid, [])),
+        reverse=True,
+    )
 
-    # Keep longest per (entry, terminal) pair
+    for nid in uncovered_ranked:
+        if len(all_traces) >= cfg.max_processes * 3:
+            break
+        # Trace backward to find an entry point, then forward
+        trace = _trace_through_node(nid, calls_out, calls_in, cfg)
+        if trace and len(trace) >= cfg.min_steps:
+            all_traces.append(trace)
+            covered_nodes.update(trace)
+
+    # ------------------------------------------------------------------
+    # 4. Deduplicate: keep longest per (entry, terminal) pair
+    # ------------------------------------------------------------------
     best: dict[tuple[str, str], list[str]] = {}
-    for trace in non_subset:
+    for trace in all_traces:
         key = (trace[0], trace[-1])
         if key not in best or len(trace) > len(best[key]):
             best[key] = trace
 
     unique_traces = list(best.values())
-
-    # Cap at max_processes
-    unique_traces = unique_traces[: cfg.max_processes]
 
     # ------------------------------------------------------------------
     # 5. Create Process nodes
