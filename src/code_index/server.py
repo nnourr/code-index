@@ -417,20 +417,20 @@ def _format_impact_result(data: dict) -> str:
     lines: list[str] = [
         f"## Impact Analysis: `{target.get('name', '?')}`\n",
         f"- **Risk:** {data.get('risk', '?')}",
-        f"- **Summary:** {data.get('summary', '')}",
+        f"- **Direct dependents:** {data.get('direct_count', 0)}",
+        f"- **Total affected:** {data.get('total_affected', 0)}",
     ]
 
     procs = data.get("affected_processes", [])
     if procs:
-        lines.append(f"- **Affected Processes:** {', '.join(procs)}")
+        proc_names = [p["process_name"] for p in procs]
+        lines.append(f"- **Affected Processes:** {', '.join(proc_names)}")
 
-    by_depth = data.get("byDepth", {})
+    by_depth = data.get("depth_groups", {})
     if by_depth:
         lines.append("\n### Affected Symbols by Depth\n")
-        for depth_str, info in sorted(by_depth.items(), key=lambda x: int(x[0])):
-            label = info.get("label", "")
-            syms = info.get("symbols", [])
-            lines.append(f"**Depth {depth_str}** — {label} ({len(syms)} symbols)")
+        for depth_str, syms in sorted(by_depth.items(), key=lambda x: int(x[0])):
+            lines.append(f"**Depth {depth_str}** ({len(syms)} symbols)")
             for s in syms:
                 lines.append(
                     f"  - `{s['name']}` ({s['label']}) "
@@ -454,15 +454,17 @@ def _format_changes_result(data: dict) -> str:
 
     lines: list[str] = [
         "## Detected Changes\n",
-        f"- **Risk:** {data.get('risk', '?')}",
-        f"- **Changed symbols:** {len(data.get('changed_symbols', []))}",
+        f"- **Scope:** {data.get('scope', '?')}",
+        f"- **Affected symbols:** {len(data.get('affected_symbols', []))}",
+        f"- **Affected files:** {len(data.get('affected_files', []))}",
     ]
 
     procs = data.get("affected_processes", [])
     if procs:
-        lines.append(f"- **Affected processes:** {', '.join(procs)}")
+        proc_names = [p["process_name"] for p in procs]
+        lines.append(f"- **Affected processes:** {', '.join(proc_names)}")
 
-    symbols = data.get("changed_symbols", [])
+    symbols = data.get("affected_symbols", [])
     if symbols:
         lines.append("\n### Changed Symbols\n")
         for s in symbols:
@@ -485,25 +487,24 @@ def _format_rename_result(data: dict) -> str:
     if "error" in data:
         return f"**Error:** {data['error']}"
 
+    sym = data.get("symbol", {})
+    sym_name = sym.get("name", "?") if isinstance(sym, dict) else str(sym)
     lines: list[str] = [
-        f"## Rename Plan: `{data.get('symbol', '?')}` -> `{data.get('new_name', '?')}`\n",
+        f"## Rename Plan: `{sym_name}` -> `{data.get('new_name', '?')}`\n",
         f"- **Dry run:** {data.get('dry_run', True)}",
-        f"- **Total edits:** {data.get('total_edits', 0)}",
+        f"- **Total edits:** {data.get('edit_count', 0)}",
     ]
 
-    edits_by_file = data.get("edits_by_file", {})
-    if edits_by_file:
-        lines.append("\n### Edits by File\n")
-        for fpath, edits in edits_by_file.items():
-            lines.append(f"**`{fpath}`** ({len(edits)} edits)")
-            for e in edits:
-                lines.append(
-                    f"  - Line {e.get('line', '?')}: "
-                    f"`{e.get('old_text', '')}` -> `{e.get('new_text', '')}` "
-                    f"(confidence={e.get('confidence', 0):.1f}, "
-                    f"source={e.get('source', '?')})"
-                )
-            lines.append("")
+    edits = data.get("edits", [])
+    if edits:
+        lines.append("\n### Edits\n")
+        for e in edits:
+            lines.append(
+                f"- `{e.get('file_path', '?')}` line {e.get('line', '?')}: "
+                f"`{e.get('old_text', '')}` -> `{e.get('new_text', '')}` "
+                f"(confidence={e.get('confidence', 0):.1f}, "
+                f"kind={e.get('kind', '?')})"
+            )
 
     lines.append(
         "\n> **Next step:** Review the edits above and apply them to your codebase."

@@ -63,6 +63,10 @@ class TestQueryAfterPipeline:
         self.db.initialize()
         self.engine = QueryEngine(self.db, embeddings=None)
 
+        yield
+
+        self.db.close()
+
     def test_query_returns_results(self):
         result = self.engine.query("helper function")
         # Should find something

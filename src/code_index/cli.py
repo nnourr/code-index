@@ -311,15 +311,13 @@ def search(query: str, repo: str | None, limit: int) -> None:
         if processes:
             click.echo("Results by process:\n")
             for proc in processes:
+                matched = proc.get("matched_symbols", [])
                 click.echo(
-                    f"  [{proc.get('process_type', '?')}] {proc['name']} "
-                    f"(score: {proc['aggregate_score']:.2f})"
+                    f"  [{proc.get('process_type', '?')}] {proc['process_name']} "
+                    f"(matched: {len(matched)})"
                 )
-                for sym in proc.get("symbols", []):
-                    click.echo(
-                        f"    - {sym.get('name', sym['node_id'])} "
-                        f"({sym.get('label', '?')})"
-                    )
+                for sym_name in matched:
+                    click.echo(f"    - {sym_name}")
                 click.echo()
 
         if ungrouped:
@@ -328,7 +326,7 @@ def search(query: str, repo: str | None, limit: int) -> None:
                 click.echo(
                     f"  - {sym.get('name', sym['node_id'])} "
                     f"({sym.get('label', '?')}) "
-                    f"score={sym.get('score', 0):.2f}"
+                    f"score={sym.get('rrf_score', 0):.2f}"
                 )
     finally:
         db.close()
