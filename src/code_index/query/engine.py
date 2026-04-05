@@ -284,27 +284,39 @@ class QueryEngine:
                 "affected_processes": [],
             }
 
+        _MAX_VISITED = 200  # cap to keep latency bounded
+
         visited: set[str] = {root.id}
         frontier: list[str] = [root.id]
         depth_groups: dict[int, list[dict]] = {}
+        affected_processes: list[dict] = []
+        seen_processes: set[str] = set()
 
         for depth in range(1, max_depth + 1):
             next_frontier: list[str] = []
             level_nodes: list[dict] = []
 
             for node_id in frontier:
+                if len(visited) >= _MAX_VISITED:
+                    break
+
                 if direction == "upstream":
                     edges = self.db.get_edges_to(node_id)
                 else:
                     edges = self.db.get_edges_from(node_id)
 
                 for edge in edges:
+                    if len(visited) >= _MAX_VISITED:
+                        break
+
                     neighbour_id = (
                         edge.source_id if direction == "upstream" else edge.target_id
                     )
                     if neighbour_id in visited:
                         continue
                     if edge.confidence < min_confidence:
+                        continue
+                    if edge.type in ("MEMBER_OF", "STEP_IN_PROCESS", "CONTAINS"):
                         continue
 
                     neighbour = self.db.get_node_by_id(neighbour_id)
@@ -330,46 +342,28 @@ class QueryEngine:
                         }
                     )
 
+                    # Collect process participation inline (avoid second pass)
+                    for pe in self.db.get_edges_to(neighbour_id, edge_type="STEP_IN_PROCESS"):
+                        if pe.source_id not in seen_processes:
+                            proc = self.db.get_node_by_id(pe.source_id)
+                            if proc is not None:
+                                seen_processes.add(proc.id)
+                                affected_processes.append(
+                                    {
+                                        "process_id": proc.id,
+                                        "process_name": proc.name,
+                                        "process_type": proc.process_type,
+                                    }
+                                )
+
             if level_nodes:
                 depth_groups[depth] = level_nodes
             frontier = next_frontier
             if not frontier:
                 break
 
-        # Count direct dependents (depth 1).
         direct_count = len(depth_groups.get(1, []))
         total_affected = sum(len(nodes) for nodes in depth_groups.values())
-
-        # Find affected processes.
-        affected_processes: list[dict] = []
-        seen_processes: set[str] = set()
-        for node_id in visited:
-            if node_id == root.id:
-                continue
-            for edge in self.db.get_edges_to(node_id, edge_type="STEP_IN_PROCESS"):
-                if edge.source_id not in seen_processes:
-                    proc = self.db.get_node_by_id(edge.source_id)
-                    if proc is not None:
-                        seen_processes.add(proc.id)
-                        affected_processes.append(
-                            {
-                                "process_id": proc.id,
-                                "process_name": proc.name,
-                                "process_type": proc.process_type,
-                            }
-                        )
-            for edge in self.db.get_edges_from(node_id, edge_type="STEP_IN_PROCESS"):
-                if edge.target_id not in seen_processes:
-                    proc = self.db.get_node_by_id(edge.target_id)
-                    if proc is not None:
-                        seen_processes.add(proc.id)
-                        affected_processes.append(
-                            {
-                                "process_id": proc.id,
-                                "process_name": proc.name,
-                                "process_type": proc.process_type,
-                            }
-                        )
 
         process_count = len(affected_processes)
 
