@@ -223,13 +223,7 @@ def run_pipeline(
         # ── Phase 3: IMPORT RESOLUTION (25-40%) ───────────────────────
         _emit(on_progress, "IMPORT RESOLUTION", 25.0, "Resolving imports...")
 
-        # resolve_imports expects list[tuple[Path, str]] with relative paths
-        relative_files = [
-            (Path(rel_path), language)
-            for (abs_path, language) in files
-            for rel_path in [str(abs_path.relative_to(repo_path))]
-        ]
-        import_edges = resolve_imports(graph, relative_files, parse_results, repo_path)
+        import_edges = resolve_imports(graph, files, parse_results, repo_path)
         for edge in import_edges:
             graph.add_edge(edge)
 

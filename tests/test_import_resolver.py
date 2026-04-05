@@ -22,9 +22,9 @@ class TestPythonAbsoluteImport:
     """Absolute imports: dots -> path segments relative to repo root."""
 
     def test_simple_module(self, tmp_path: Path) -> None:
-        """``import utils`` -> ``<repo>/utils.py``."""
+        """``import utils`` -> ``utils.py``."""
         (tmp_path / "utils.py").write_text("# utils")
-        all_files = {str(tmp_path / "utils.py")}
+        all_files = {"utils.py"}
 
         imp = ParsedImport(
             module_path="utils",
@@ -36,14 +36,14 @@ class TestPythonAbsoluteImport:
         result = resolve_python_import(
             imp, tmp_path / "main.py", all_files, tmp_path
         )
-        assert result == str(tmp_path / "utils.py")
+        assert result == "utils.py"
 
     def test_dotted_module(self, tmp_path: Path) -> None:
-        """``from pkg.sub import X`` -> ``<repo>/pkg/sub.py``."""
+        """``from pkg.sub import X`` -> ``pkg/sub.py``."""
         pkg_dir = tmp_path / "pkg"
         pkg_dir.mkdir()
         (pkg_dir / "sub.py").write_text("# sub")
-        all_files = {str(pkg_dir / "sub.py")}
+        all_files = {"pkg/sub.py"}
 
         imp = ParsedImport(
             module_path="pkg.sub",
@@ -55,14 +55,14 @@ class TestPythonAbsoluteImport:
         result = resolve_python_import(
             imp, tmp_path / "main.py", all_files, tmp_path
         )
-        assert result == str(pkg_dir / "sub.py")
+        assert result == "pkg/sub.py"
 
     def test_package_init(self, tmp_path: Path) -> None:
-        """``import pkg`` -> ``<repo>/pkg/__init__.py``."""
+        """``import pkg`` -> ``pkg/__init__.py``."""
         pkg_dir = tmp_path / "pkg"
         pkg_dir.mkdir()
         (pkg_dir / "__init__.py").write_text("# init")
-        all_files = {str(pkg_dir / "__init__.py")}
+        all_files = {"pkg/__init__.py"}
 
         imp = ParsedImport(
             module_path="pkg",
@@ -74,7 +74,7 @@ class TestPythonAbsoluteImport:
         result = resolve_python_import(
             imp, tmp_path / "main.py", all_files, tmp_path
         )
-        assert result == str(pkg_dir / "__init__.py")
+        assert result == "pkg/__init__.py"
 
 
 class TestPythonRelativeImport:
@@ -86,7 +86,7 @@ class TestPythonRelativeImport:
         pkg.mkdir()
         (pkg / "sibling.py").write_text("# sibling")
         source_file = pkg / "main.py"
-        all_files = {str(pkg / "sibling.py")}
+        all_files = {"pkg/sibling.py"}
 
         imp = ParsedImport(
             module_path=".sibling",
@@ -96,7 +96,7 @@ class TestPythonRelativeImport:
             line=1,
         )
         result = resolve_python_import(imp, source_file, all_files, tmp_path)
-        assert result == str(pkg / "sibling.py")
+        assert result == "pkg/sibling.py"
 
     def test_double_dot(self, tmp_path: Path) -> None:
         """``from ..utils import Y`` goes up one directory."""
@@ -104,7 +104,7 @@ class TestPythonRelativeImport:
         pkg.mkdir(parents=True)
         (tmp_path / "pkg" / "utils.py").write_text("# utils")
         source_file = pkg / "mod.py"
-        all_files = {str(tmp_path / "pkg" / "utils.py")}
+        all_files = {"pkg/utils.py"}
 
         imp = ParsedImport(
             module_path="..utils",
@@ -114,7 +114,7 @@ class TestPythonRelativeImport:
             line=1,
         )
         result = resolve_python_import(imp, source_file, all_files, tmp_path)
-        assert result == str(tmp_path / "pkg" / "utils.py")
+        assert result == "pkg/utils.py"
 
     def test_bare_dot_init(self, tmp_path: Path) -> None:
         """``from . import Z`` resolves to ``__init__.py`` in same dir."""
@@ -122,7 +122,7 @@ class TestPythonRelativeImport:
         pkg.mkdir()
         (pkg / "__init__.py").write_text("# init")
         source_file = pkg / "mod.py"
-        all_files = {str(pkg / "__init__.py")}
+        all_files = {"pkg/__init__.py"}
 
         imp = ParsedImport(
             module_path=".",
@@ -132,7 +132,7 @@ class TestPythonRelativeImport:
             line=1,
         )
         result = resolve_python_import(imp, source_file, all_files, tmp_path)
-        assert result == str(pkg / "__init__.py")
+        assert result == "pkg/__init__.py"
 
 
 class TestPythonUnresolvable:
@@ -174,9 +174,9 @@ class TestTypeScriptRelativeImport:
     """Relative TS imports with extension probing."""
 
     def test_ts_extension(self, tmp_path: Path) -> None:
-        """``import { X } from './utils'`` -> ``<dir>/utils.ts``."""
+        """``import { X } from './utils'`` -> ``utils.ts``."""
         (tmp_path / "utils.ts").write_text("// utils")
-        all_files = {str(tmp_path / "utils.ts")}
+        all_files = {"utils.ts"}
 
         imp = ParsedImport(
             module_path="./utils",
@@ -188,14 +188,14 @@ class TestTypeScriptRelativeImport:
         result = resolve_typescript_import(
             imp, tmp_path / "index.ts", all_files, tmp_path
         )
-        assert result == str(tmp_path / "utils.ts")
+        assert result == "utils.ts"
 
     def test_index_file(self, tmp_path: Path) -> None:
-        """``import { X } from './components'`` -> ``<dir>/components/index.ts``."""
+        """``import { X } from './components'`` -> ``components/index.ts``."""
         comp_dir = tmp_path / "components"
         comp_dir.mkdir()
         (comp_dir / "index.ts").write_text("// index")
-        all_files = {str(comp_dir / "index.ts")}
+        all_files = {"components/index.ts"}
 
         imp = ParsedImport(
             module_path="./components",
@@ -207,12 +207,12 @@ class TestTypeScriptRelativeImport:
         result = resolve_typescript_import(
             imp, tmp_path / "app.ts", all_files, tmp_path
         )
-        assert result == str(comp_dir / "index.ts")
+        assert result == "components/index.ts"
 
     def test_js_extension_fallback(self, tmp_path: Path) -> None:
         """Falls back to .js if .ts not found."""
         (tmp_path / "lib.js").write_text("// lib")
-        all_files = {str(tmp_path / "lib.js")}
+        all_files = {"lib.js"}
 
         imp = ParsedImport(
             module_path="./lib",
@@ -224,7 +224,7 @@ class TestTypeScriptRelativeImport:
         result = resolve_typescript_import(
             imp, tmp_path / "index.ts", all_files, tmp_path
         )
-        assert result == str(tmp_path / "lib.js")
+        assert result == "lib.js"
 
 
 class TestTypeScriptUnresolvable:

@@ -156,17 +156,41 @@ def build_symbol_table(
 def _guess_target(
     imp: ParsedImport, source_file: Path, all_files: set[str]
 ) -> str | None:
-    """Quick heuristic: try to match an import to a known file path."""
+    """Quick heuristic: try to match an import to a known file path.
+
+    *all_files* contains repo-relative path strings.
+    *source_file* is also a repo-relative Path.
+    """
+    # For relative imports, resolve from source directory.
+    if imp.is_relative:
+        module = imp.module_path.lstrip(".")
+        parts = module.replace(".", "/") if module else ""
+        dots = len(imp.module_path) - len(module)
+        base = source_file.parent
+        for _ in range(max(0, dots - 1)):
+            base = base.parent
+        if parts:
+            base = base / parts
+        for ext in SUPPORTED_EXTENSIONS:
+            candidate = str(base) + ext
+            if candidate in all_files:
+                return candidate
+            candidate_init = str(base / ("__init__" + ext))
+            if candidate_init in all_files:
+                return candidate_init
+        return None
+
+    # Absolute: convert dots to path.
     parts = imp.module_path.replace(".", "/")
     for ext in SUPPORTED_EXTENSIONS:
         candidate = parts + ext
         if candidate in all_files:
             return candidate
-        # Also try as package init
         candidate_init = parts + "/__init__" + ext
         if candidate_init in all_files:
             return candidate_init
-    # Also try relative path from the source directory.
+
+    # Also try from source directory (for same-package imports).
     src_dir = source_file.parent
     for ext in SUPPORTED_EXTENSIONS:
         candidate = str(src_dir / (parts + ext))
@@ -175,6 +199,7 @@ def _guess_target(
         candidate_init = str(src_dir / parts / ("__init__" + ext))
         if candidate_init in all_files:
             return candidate_init
+
     return None
 
 
@@ -191,29 +216,34 @@ def resolve_imports(
 ) -> list[Edge]:
     """Resolve all imports across all files.  Returns ``IMPORTS`` edges."""
 
-    all_file_strs: set[str] = set()
+    # Build set of RELATIVE file paths (matching how the graph stores them).
+    all_rel_strs: set[str] = set()
     for fpath, _language in files:
-        all_file_strs.add(str(fpath))
+        all_rel_strs.add(str(fpath.relative_to(repo_root)))
 
     edges: list[Edge] = []
     seen_pairs: set[tuple[str, str]] = set()
 
-    tsconfig_paths = load_tsconfig_paths(repo_root)
+    # Load tsconfig from repo root AND from subdirs (monorepo support).
+    tsconfig_map = _load_all_tsconfig_paths(repo_root)
 
     for file_path, language in files:
-        file_str = str(file_path)
-        pr = parse_results.get(file_str)
+        rel_str = str(file_path.relative_to(repo_root))
+        pr = parse_results.get(rel_str)
         if pr is None:
             continue
 
         lang = _detect_language(file_path)
 
+        # Find the right tsconfig for this file (closest parent).
+        tsconfig_paths = _find_tsconfig_for_file(rel_str, tsconfig_map)
+
         for imp in pr.imports:
             if lang == "python":
-                target = resolve_python_import(imp, file_path, all_file_strs, repo_root)
+                target = resolve_python_import(imp, file_path, all_rel_strs, repo_root)
             elif lang in ("typescript", "javascript"):
                 target = resolve_typescript_import(
-                    imp, file_path, all_file_strs, repo_root, tsconfig_paths
+                    imp, file_path, all_rel_strs, repo_root, tsconfig_paths
                 )
             else:
                 continue
@@ -221,17 +251,16 @@ def resolve_imports(
             if target is None:
                 continue
 
-            pair = (file_str, target)
+            pair = (rel_str, target)
             if pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
 
-            # Build File-node IDs for source and target — must match
-            # how filesystem.py creates them: make_node_id(rel_str, filename, "File", 0).
-            source_node_id = make_node_id(file_str, Path(file_str).name, "File", 0)
+            # Build File-node IDs — must match filesystem.py:
+            # make_node_id(rel_str, filename, "File", 0)
+            source_node_id = make_node_id(rel_str, Path(rel_str).name, "File", 0)
             target_node_id = make_node_id(target, Path(target).name, "File", 0)
 
-            # Only create the edge if both File nodes exist in the graph.
             if graph.get_node(source_node_id) is None or graph.get_node(target_node_id) is None:
                 continue
 
@@ -290,22 +319,29 @@ def resolve_python_import(
         else:
             candidate_base = base
 
-        return _try_python_candidates(candidate_base, all_files)
+        return _try_python_candidates(candidate_base, all_files, repo_root)
 
     # Absolute import: convert dots to path segments relative to repo_root.
     parts = module_path.replace(".", "/")
     candidate_base = repo_root / parts
 
-    return _try_python_candidates(candidate_base, all_files)
+    return _try_python_candidates(candidate_base, all_files, repo_root)
 
 
-def _try_python_candidates(candidate_base: Path, all_files: set[str]) -> str | None:
-    """Try ``<base>.py`` and ``<base>/__init__.py``."""
-    py_file = str(candidate_base) + ".py"
+def _try_python_candidates(
+    candidate_base: Path, all_files: set[str], repo_root: Path
+) -> str | None:
+    """Try ``<base>.py`` and ``<base>/__init__.py``, returning repo-relative path."""
+    try:
+        rel = candidate_base.relative_to(repo_root)
+    except ValueError:
+        rel = candidate_base  # already relative
+
+    py_file = str(rel) + ".py"
     if py_file in all_files:
         return py_file
 
-    init_file = str(candidate_base / "__init__.py")
+    init_file = str(rel / "__init__.py")
     if init_file in all_files:
         return init_file
 
@@ -326,7 +362,7 @@ def resolve_typescript_import(
     repo_root: Path,
     tsconfig_paths: dict | None = None,
 ) -> str | None:
-    """Resolve a TS/JS import to a file path.
+    """Resolve a TS/JS import to a repo-relative file path.
 
     - Relative: try extensions ``.ts``, ``.tsx``, ``.js``, ``.jsx``, ``/index.*``.
     - Path aliases from ``tsconfig.json``.
@@ -337,15 +373,17 @@ def resolve_typescript_import(
 
     # --- Relative imports ------------------------------------------------
     if specifier.startswith("."):
-        base = source_file.parent / specifier
-        resolved = _try_ts_candidates(base, all_files)
+        base = (source_file.parent / specifier).resolve()
+        resolved = _try_ts_candidates(base, all_files, repo_root)
         if resolved:
             return resolved
         return None
 
     # --- Path aliases from tsconfig.json ---------------------------------
     if tsconfig_paths:
-        resolved = _resolve_ts_alias(specifier, tsconfig_paths, repo_root, all_files)
+        resolved = _resolve_ts_alias(
+            specifier, tsconfig_paths, source_file, repo_root, all_files
+        )
         if resolved:
             return resolved
 
@@ -353,23 +391,33 @@ def resolve_typescript_import(
     return None
 
 
-def _try_ts_candidates(base: Path, all_files: set[str]) -> str | None:
-    """Try appending TS/JS extensions and /index.* variants."""
+def _try_ts_candidates(
+    base: Path, all_files: set[str], repo_root: Path
+) -> str | None:
+    """Try appending TS/JS extensions and /index.* variants.
+
+    Returns a repo-relative path string if found.
+    """
+    try:
+        rel = base.relative_to(repo_root)
+    except ValueError:
+        rel = base
+
+    rel_str = str(rel)
 
     # Exact match (already has extension).
-    base_str = str(base)
-    if base_str in all_files:
-        return base_str
+    if rel_str in all_files:
+        return rel_str
 
     # Try adding extensions.
     for ext in _TS_EXTENSIONS:
-        candidate = base_str + ext
+        candidate = rel_str + ext
         if candidate in all_files:
             return candidate
 
     # Try /index.* variants.
     for ext in _TS_EXTENSIONS:
-        candidate = str(base / ("index" + ext))
+        candidate = str(rel / ("index" + ext))
         if candidate in all_files:
             return candidate
 
@@ -379,32 +427,42 @@ def _try_ts_candidates(base: Path, all_files: set[str]) -> str | None:
 def _resolve_ts_alias(
     specifier: str,
     tsconfig_paths: dict,
+    source_file: Path,
     repo_root: Path,
     all_files: set[str],
 ) -> str | None:
-    """Attempt to resolve *specifier* using tsconfig ``paths`` aliases."""
+    """Attempt to resolve *specifier* using tsconfig ``paths`` aliases.
+
+    The tsconfig_paths dict maps alias patterns to target patterns, and includes
+    a ``_base_dir`` key indicating the directory containing the tsconfig.json.
+    """
+    base_dir = tsconfig_paths.get("_base_dir", "")
 
     for alias_pattern, target_patterns in tsconfig_paths.items():
+        if alias_pattern.startswith("_"):
+            continue  # skip metadata keys
+        if not isinstance(target_patterns, list):
+            continue
+
         # Patterns like "@/*" -> ["src/*"]
         if alias_pattern.endswith("/*"):
             prefix = alias_pattern[:-2]
             if specifier.startswith(prefix + "/"):
-                rest = specifier[len(prefix) + 1 :]
+                rest = specifier[len(prefix) + 1:]
                 for target_pattern in target_patterns:
                     if target_pattern.endswith("/*"):
                         target_base = target_pattern[:-2]
                     else:
                         target_base = target_pattern
-                    candidate = repo_root / target_base / rest
-                    result = _try_ts_candidates(candidate, all_files)
+                    candidate = repo_root / base_dir / target_base / rest
+                    result = _try_ts_candidates(candidate, all_files, repo_root)
                     if result:
                         return result
         else:
-            # Exact alias match.
             if specifier == alias_pattern:
                 for target_pattern in target_patterns:
-                    candidate = repo_root / target_pattern
-                    result = _try_ts_candidates(candidate, all_files)
+                    candidate = repo_root / base_dir / target_pattern
+                    result = _try_ts_candidates(candidate, all_files, repo_root)
                     if result:
                         return result
 
@@ -417,12 +475,16 @@ def _resolve_ts_alias(
 
 
 def load_tsconfig_paths(repo_root: Path) -> dict | None:
-    """Load path aliases from ``tsconfig.json``.
+    """Load path aliases from ``tsconfig.json`` at *repo_root*.
 
-    Returns the ``compilerOptions.paths`` dict or ``None``.
+    Returns the ``compilerOptions.paths`` dict (with added ``_base_dir`` key)
+    or ``None``.
     """
+    return _load_single_tsconfig(repo_root / "tsconfig.json", repo_root)
 
-    tsconfig_file = repo_root / "tsconfig.json"
+
+def _load_single_tsconfig(tsconfig_file: Path, repo_root: Path) -> dict | None:
+    """Load paths from a single tsconfig.json."""
     if not tsconfig_file.exists():
         return None
 
@@ -437,7 +499,71 @@ def load_tsconfig_paths(repo_root: Path) -> dict | None:
     if not paths or not isinstance(paths, dict):
         return None
 
-    return paths
+    # Store the directory containing this tsconfig relative to repo root.
+    try:
+        base_dir = str(tsconfig_file.parent.relative_to(repo_root))
+    except ValueError:
+        base_dir = ""
+    if base_dir == ".":
+        base_dir = ""
+
+    result = dict(paths)
+    result["_base_dir"] = base_dir
+    return result
+
+
+def _load_all_tsconfig_paths(repo_root: Path) -> dict[str, dict]:
+    """Load tsconfig paths from repo root and all immediate subdirs.
+
+    Returns ``{relative_dir: paths_dict}`` for monorepo support.
+    E.g. ``{"": {...}, "console": {...}, "tenant-dashboard": {...}}``.
+    """
+    configs: dict[str, dict] = {}
+
+    # Repo root
+    root_cfg = _load_single_tsconfig(repo_root / "tsconfig.json", repo_root)
+    if root_cfg:
+        configs[""] = root_cfg
+
+    # Immediate subdirs (monorepo packages)
+    try:
+        for child in repo_root.iterdir():
+            if not child.is_dir():
+                continue
+            if child.name.startswith(".") or child.name in ("node_modules", "__pycache__"):
+                continue
+            cfg = _load_single_tsconfig(child / "tsconfig.json", repo_root)
+            if cfg:
+                configs[child.name] = cfg
+    except OSError:
+        pass
+
+    return configs
+
+
+def _find_tsconfig_for_file(
+    rel_file_path: str, tsconfig_map: dict[str, dict]
+) -> dict | None:
+    """Find the best matching tsconfig for a file path.
+
+    Picks the tsconfig whose base_dir is the longest prefix of the file path.
+    """
+    best_match: dict | None = None
+    best_len = -1
+
+    for dir_key, cfg in tsconfig_map.items():
+        base_dir = cfg.get("_base_dir", dir_key)
+        if not base_dir:
+            # Root config — always a candidate but lowest priority
+            if best_len < 0:
+                best_match = cfg
+                best_len = 0
+        elif rel_file_path.startswith(base_dir + "/"):
+            if len(base_dir) > best_len:
+                best_match = cfg
+                best_len = len(base_dir)
+
+    return best_match
 
 
 # ---------------------------------------------------------------------------

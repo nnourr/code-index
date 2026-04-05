@@ -1,4 +1,4 @@
-"""Detect execution-flow processes from CALLS edges in a KnowledgeGraph."""
+"""Detect execution-flow processes from CALLS and IMPORTS edges in a KnowledgeGraph."""
 
 from __future__ import annotations
 
@@ -104,6 +104,85 @@ def _trace_through_node(
     return trace if len(trace) >= cfg.min_steps else None
 
 
+def _build_import_adjacency(
+    graph: KnowledgeGraph,
+    call_graph_ids: set[str],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Build adjacency for symbols connected by IMPORTS but not CALLS.
+
+    When File A imports File B, we create edges from exported symbols in A
+    to exported symbols in B.  This captures React component trees, utility
+    chains, and other patterns invisible to the call graph.
+
+    Returns ``(imports_out, imports_in)`` — only for nodes NOT already in
+    the call graph.
+    """
+    # file_path -> [symbol node ids in that file]
+    file_symbols: dict[str, list[str]] = defaultdict(list)
+    symbol_labels = {"Function", "Class", "Method", "Interface"}
+
+    for node in graph.iter_nodes():
+        if node.label in symbol_labels and node.file_path:
+            file_symbols[node.file_path].append(node.id)
+
+    # file node id -> file_path
+    file_id_to_path: dict[str, str] = {}
+    for node in graph.iter_nodes():
+        if node.label == "File" and node.file_path:
+            file_id_to_path[node.id] = node.file_path
+
+    # Build file-level import graph: source_file_path -> [target_file_paths]
+    file_imports: dict[str, list[str]] = defaultdict(list)
+    for edge in graph.get_edges_by_type("IMPORTS"):
+        src_path = file_id_to_path.get(edge.source_id)
+        tgt_path = file_id_to_path.get(edge.target_id)
+        if src_path and tgt_path:
+            file_imports[src_path].append(tgt_path)
+
+    # For each import relationship, connect the top exported symbol in the
+    # importing file to the top exported symbol in the imported file.
+    imports_out: dict[str, list[str]] = defaultdict(list)
+    imports_in: dict[str, list[str]] = defaultdict(list)
+
+    for src_file, tgt_files in file_imports.items():
+        src_symbols = file_symbols.get(src_file, [])
+        # Pick exported symbols, preferring those NOT in call graph
+        src_exported = [
+            sid for sid in src_symbols
+            if sid not in call_graph_ids
+            and (n := graph.get_node(sid)) is not None
+            and n.is_exported
+        ]
+        if not src_exported:
+            src_exported = [
+                sid for sid in src_symbols
+                if sid not in call_graph_ids
+            ]
+        if not src_exported:
+            continue
+
+        for tgt_file in tgt_files:
+            tgt_symbols = file_symbols.get(tgt_file, [])
+            tgt_exported = [
+                sid for sid in tgt_symbols
+                if (n := graph.get_node(sid)) is not None
+                and n.is_exported
+            ]
+            if not tgt_exported:
+                tgt_exported = tgt_symbols[:3]
+            if not tgt_exported:
+                continue
+
+            # Connect first src symbol -> each target exported symbol
+            src_id = src_exported[0]
+            for tgt_id in tgt_exported[:3]:
+                if src_id != tgt_id:
+                    imports_out[src_id].append(tgt_id)
+                    imports_in[tgt_id].append(src_id)
+
+    return imports_out, imports_in
+
+
 # ── Public API ──────────────────────────────────────────────────────────
 
 
@@ -120,7 +199,9 @@ def detect_processes(
     1. Build call adjacency from CALLS edges.
     2. Score & rank entry points (no internal callers).
     3. BFS trace from each entry point.
-    4. Deduplicate traces (drop subsets, keep longest per entry/terminal pair).
+    3b. Coverage pass for uncovered call-graph nodes.
+    3c. Import-flow pass for nodes with no call edges.
+    4. Deduplicate traces (keep longest per entry/terminal pair).
     5. Create Process nodes and STEP_IN_PROCESS edges.
     """
     cfg = config or ProcessConfig()
@@ -205,6 +286,34 @@ def detect_processes(
         if trace and len(trace) >= cfg.min_steps:
             all_traces.append(trace)
             covered_nodes.update(trace)
+
+    # ------------------------------------------------------------------
+    # 3c. Import-flow pass: trace through import edges for isolated nodes
+    # ------------------------------------------------------------------
+    all_symbol_ids = set()
+    for node in graph.iter_nodes():
+        if node.label in ("Function", "Class", "Method", "Interface"):
+            all_symbol_ids.add(node.id)
+
+    still_uncovered = all_symbol_ids - covered_nodes
+    if still_uncovered:
+        imports_out, imports_in = _build_import_adjacency(graph, callable_ids)
+        import_connected = set(imports_out) | set(imports_in)
+        import_candidates = still_uncovered & import_connected
+
+        # BFS from import-connected nodes
+        for nid in import_candidates:
+            if nid in covered_nodes:
+                continue
+            if len(all_traces) >= cfg.max_processes * 4:
+                break
+            trace = _trace_through_node(nid, imports_out, imports_in, cfg)
+            if trace and len(trace) >= cfg.min_steps:
+                all_traces.append(trace)
+                covered_nodes.update(trace)
+
+    if on_progress is not None:
+        on_progress(len(all_traces))
 
     # ------------------------------------------------------------------
     # 4. Deduplicate: keep longest per (entry, terminal) pair
