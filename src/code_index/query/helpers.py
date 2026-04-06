@@ -62,7 +62,7 @@ def collect_process_participation(
     processes: list[dict] = []
     seen: set[str] = set()
 
-    for edge in db.get_edges_to(node_id, edge_type=EdgeType.STEP_IN_PROCESS):
+    for edge in db.get_edges_to(node_id, edge_type=EdgeType.PARTICIPATES_IN):
         proc = db.get_node_by_id(edge.source_id)
         if proc is not None and proc.id not in seen:
             seen.add(proc.id)
@@ -73,7 +73,7 @@ def collect_process_participation(
                 "step": edge.step,
             })
 
-    for edge in db.get_edges_from(node_id, edge_type=EdgeType.STEP_IN_PROCESS):
+    for edge in db.get_edges_from(node_id, edge_type=EdgeType.PARTICIPATES_IN):
         proc = db.get_node_by_id(edge.target_id)
         if proc is not None and proc.id not in seen:
             seen.add(proc.id)
@@ -95,7 +95,7 @@ def collect_affected_processes(
     seen: set[str] = set()
 
     for node_id in node_ids:
-        for edge in db.get_edges_to(node_id, edge_type=EdgeType.STEP_IN_PROCESS):
+        for edge in db.get_edges_to(node_id, edge_type=EdgeType.PARTICIPATES_IN):
             proc = db.get_node_by_id(edge.source_id)
             if proc and proc.id not in seen:
                 seen.add(proc.id)
@@ -104,7 +104,7 @@ def collect_affected_processes(
                     "process_name": proc.name,
                     "process_type": proc.process_type,
                 })
-        for edge in db.get_edges_from(node_id, edge_type=EdgeType.STEP_IN_PROCESS):
+        for edge in db.get_edges_from(node_id, edge_type=EdgeType.PARTICIPATES_IN):
             proc = db.get_node_by_id(edge.target_id)
             if proc and proc.id not in seen:
                 seen.add(proc.id)

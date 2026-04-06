@@ -13,8 +13,8 @@ import networkx as nx
 from code_index.config import (
     COMMUNITY_LARGE_THRESHOLD,
     COMMUNITY_TIMEOUT_SECONDS,
-    CONFIDENCE_FILE_PROXIMITY,
-    CONFIDENCE_FUZZY_GLOBAL,
+    CONFIDENCE_MODERATE,
+    CONFIDENCE_WEAK,
     EdgeType,
     NodeLabel,
     STRUCTURAL_EDGE_TYPES,
@@ -52,7 +52,7 @@ def _build_networkx_graph(graph: KnowledgeGraph) -> tuple[nx.Graph, dict[str, No
             continue
         if edge.source_id not in symbol_nodes or edge.target_id not in symbol_nodes:
             continue
-        if large and edge.confidence < CONFIDENCE_FUZZY_GLOBAL:
+        if large and edge.confidence < CONFIDENCE_WEAK:
             continue
         G.add_edge(edge.source_id, edge.target_id)
 
@@ -69,7 +69,12 @@ def _build_networkx_graph(graph: KnowledgeGraph) -> tuple[nx.Graph, dict[str, No
 
 
 def _run_community_detection(G: nx.Graph, large: bool) -> list[set[str]]:
-    """Run Leiden (preferred) or greedy modularity (fallback) with a timeout."""
+    """Run Louvain (preferred) or label propagation (fallback) with a timeout.
+
+    Uses higher resolution (1.2) for large graphs to produce more granular
+    communities, and lower resolution (0.6) for small graphs to avoid
+    over-splitting.
+    """
     if G.number_of_nodes() == 0:
         return []
 
@@ -84,17 +89,13 @@ def _run_community_detection(G: nx.Graph, large: bool) -> list[set[str]]:
         pass  # SIGALRM not available on this platform
 
     try:
-        try:
-            from cdlib import algorithms  # type: ignore[import-untyped]
-
-            resolution = 1.0 if large else 0.8
-            result = algorithms.leiden(G, resolution_parameter=resolution)
-            communities_list = [set(c) for c in result.communities]
-        except Exception:
-            raw = nx.community.greedy_modularity_communities(G)
-            communities_list = [set(c) for c in raw]
-    except _TimeoutError:
-        # On timeout fall back to a fast label-propagation pass (no timeout).
+        resolution = 1.2 if large else 0.6
+        raw = nx.community.louvain_communities(
+            G, resolution=resolution, seed=42,
+        )
+        communities_list = [set(c) for c in raw]
+    except (_TimeoutError, Exception):
+        # Fallback to fast label propagation.
         raw = nx.community.label_propagation_communities(G)
         communities_list = [set(c) for c in raw]
     finally:
@@ -112,7 +113,10 @@ def _run_community_detection(G: nx.Graph, large: bool) -> list[set[str]]:
 def _compute_cohesion(
     G: nx.Graph, members: set[str], sample_size: int = 50
 ) -> float:
-    """Ratio of internal edges to total edges touching the community.
+    """Conductance-based cohesion: lower external leakage = higher cohesion.
+
+    Conductance = external_edges / min(internal_volume, external_volume).
+    We return ``1 - conductance`` so higher values = more cohesive.
 
     For large communities (> *sample_size* members) a random sample is used
     to keep computation tractable.
@@ -125,17 +129,24 @@ def _compute_cohesion(
     else:
         sampled = members
 
-    internal = 0
-    total = 0
+    internal_vol = 0  # edges with both endpoints in community
+    external_vol = 0  # edges with one endpoint outside
     for node in sampled:
         for neighbor in G.neighbors(node):
-            total += 1
             if neighbor in members:
-                internal += 1
+                internal_vol += 1
+            else:
+                external_vol += 1
 
-    if total == 0:
+    if internal_vol == 0 and external_vol == 0:
         return 0.0
-    return internal / total
+
+    denominator = min(internal_vol, external_vol) if external_vol > 0 else internal_vol
+    if denominator == 0:
+        return 1.0  # no external edges = perfectly cohesive
+
+    conductance = external_vol / denominator
+    return max(0.0, 1.0 - conductance)
 
 
 def _choose_label(members: set[str], symbol_nodes: dict[str, Node], index: int) -> str:
@@ -177,7 +188,7 @@ def process_communities(
     graph: KnowledgeGraph,
     on_progress: Callable | None = None,
 ) -> tuple[list[Node], list[Edge]]:
-    """Detect functional communities via Leiden clustering.
+    """Detect functional communities via Louvain clustering.
 
     Returns ``(community_nodes, member_of_edges)``.
 
@@ -185,12 +196,13 @@ def process_communities(
     ---------
     1. Build an undirected networkx graph from symbol nodes (Function, Class,
        Method, Interface) connected by CALLS / EXTENDS / IMPLEMENTS edges.
-       For large graphs (> 10 000 symbols) edges with confidence < 0.5 and
-       degree-1 nodes are pruned.
-    2. Run community detection (Leiden preferred, greedy-modularity fallback)
-       with a 60-second timeout.
+       For large graphs (> 5,000 symbols) weak-confidence edges and
+       degree-0 nodes are pruned.
+    2. Run Louvain community detection (label-propagation fallback)
+       with a 45-second timeout. Resolution: 1.2 for large, 0.6 for small.
     3. Create a ``Community`` node per non-singleton cluster and ``MEMBER_OF``
-       edges from each symbol to its community.
+       edges from each symbol to its community. Cohesion measured via
+       conductance (1 - external/min(internal, external)).
     """
     G, symbol_nodes = _build_networkx_graph(graph)
     large = len(symbol_nodes) > COMMUNITY_LARGE_THRESHOLD
@@ -232,8 +244,7 @@ def process_communities(
             id=node_id,
             name=label,
             label=NodeLabel.COMMUNITY,
-            cohesion=cohesion,
-            symbol_count=len(members),
+            properties={"cohesion": cohesion, "symbol_count": len(members)},
         )
         community_nodes.append(community_node)
 
@@ -278,7 +289,7 @@ def process_communities(
                             source_id=orphan.id,
                             target_id=best_community,
                             type=EdgeType.MEMBER_OF,
-                            confidence=CONFIDENCE_FILE_PROXIMITY,
+                            confidence=CONFIDENCE_MODERATE,
                             reason="file-proximity",
                         )
                     )

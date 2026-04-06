@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from code_index.config import (
-    CONFIDENCE_FUZZY_GLOBAL,
-    CONFIDENCE_IMPORT_RESOLVED,
-    CONFIDENCE_SAME_FILE,
+    CONFIDENCE_DEFINITE,
+    CONFIDENCE_STRONG,
+    CONFIDENCE_WEAK,
     EdgeType,
     SUPPORTED_EXTENSIONS,
     TS_EXTENSIONS,
@@ -41,9 +41,9 @@ class SymbolTable:
 
     Supports tiered symbol resolution:
 
-    * **Tier 1** -- same-file symbol  (confidence ``1.0``)
-    * **Tier 2** -- imported symbol   (confidence ``0.8``)
-    * **Tier 3** -- global fuzzy      (confidence ``0.5``)
+    * **Tier 1** -- same-file symbol  (confidence ``0.95``)
+    * **Tier 2** -- imported symbol   (confidence ``0.75``)
+    * **Tier 3** -- global fuzzy      (confidence ``0.35``)
     """
 
     # file_path -> {local_name -> (source_file, original_name)}
@@ -65,9 +65,9 @@ class SymbolTable:
 
         Tiers:
 
-        1. Same-file symbols  -> confidence ``1.0``, reason ``"same-file"``
-        2. Imported symbols   -> confidence ``0.8``, reason ``"import-resolved"``
-        3. Global fuzzy match -> confidence ``0.5``, reason ``"fuzzy-global"``
+        1. Same-file symbols  -> confidence ``0.95``, reason ``"same-file"``
+        2. Imported symbols   -> confidence ``0.75``, reason ``"import-resolved"``
+        3. Global fuzzy match -> confidence ``0.35``, reason ``"fuzzy-global"``
         """
         results: list[tuple[str, str, float]] = []
 
@@ -81,7 +81,7 @@ class SymbolTable:
             for node_id in self._node_index.get(name, []):
                 node = graph.get_node(node_id)
                 if node is not None and node.file_path == from_file:
-                    results.append((node.id, "same-file", CONFIDENCE_SAME_FILE))
+                    results.append((node.id, "same-file", CONFIDENCE_DEFINITE))
             if results:
                 return results
 
@@ -92,7 +92,7 @@ class SymbolTable:
             for node_id in self._node_index.get(original_name, []):
                 node = graph.get_node(node_id)
                 if node is not None and node.file_path == source_file:
-                    results.append((node.id, "import-resolved", CONFIDENCE_IMPORT_RESOLVED))
+                    results.append((node.id, "import-resolved", CONFIDENCE_STRONG))
             if results:
                 return results
 
@@ -100,7 +100,7 @@ class SymbolTable:
         for node_id in self._node_index.get(name, []):
             node = graph.get_node(node_id)
             if node is not None:
-                results.append((node.id, "fuzzy-global", CONFIDENCE_FUZZY_GLOBAL))
+                results.append((node.id, "fuzzy-global", CONFIDENCE_WEAK))
 
         return results
 

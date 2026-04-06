@@ -97,7 +97,7 @@ def eval_processes(db: IndexDatabase) -> ProcessEvalResult:
     for proc in process_nodes:
         steps = []
         for edge in graph.get_edges_from(proc.id):
-            if edge.type == "STEP_IN_PROCESS":
+            if edge.type == "PARTICIPATES_IN":
                 steps.append((edge.step or 0, edge.target_id))
         steps.sort(key=lambda x: x[0])
         traces[proc.id] = steps

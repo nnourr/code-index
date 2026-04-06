@@ -145,7 +145,7 @@ class TestSQLiteRoundTrip:
             id="kw1",
             name="tagged",
             label="Function",
-            keywords=["alpha", "beta"],
+            properties={"keywords": ["alpha", "beta"]},
         )
         tmp_db.insert_nodes([node])
 

@@ -16,7 +16,6 @@ from code_index.graph.models import Edge, Node, make_node_id
 _ALWAYS_SKIP_DIRS: set[str] = {
     ".git",
     ".code-index",
-    ".gitnexus",
     "node_modules",
     "__pycache__",
     "dist",

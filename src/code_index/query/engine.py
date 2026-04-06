@@ -43,7 +43,35 @@ class QueryEngine:
             self._graph = self.db.load_graph_to_memory()
         return self._graph
 
-    # ── Main search ────────────────────────────────────────────────
+    # ── Unified search (merges query + context) ─────────────────────
+
+    def search(
+        self,
+        query_text: str,
+        task_context: str | None = None,
+        goal: str | None = None,
+        limit: int = 10,
+        max_symbols: int = 50,
+        include_content: bool = False,
+    ) -> dict:
+        """Unified search: if query matches a symbol name, return context;
+        otherwise perform hybrid search."""
+        # Check if query looks like a symbol reference.
+        candidates = self.db.get_nodes_by_name(query_text.strip())
+        if candidates:
+            # Return context for the best match.
+            node = candidates[0]
+            ctx = self.context(name=node.name, file_path=node.file_path,
+                               include_content=include_content)
+            ctx["mode"] = "context"
+            return ctx
+        # Fall through to hybrid search.
+        result = self.query(
+            query_text=query_text, task_context=task_context, goal=goal,
+            limit=limit, max_symbols=max_symbols, include_content=include_content,
+        )
+        result["mode"] = "search"
+        return result
 
     def query(
         self,
@@ -188,6 +216,37 @@ class QueryEngine:
             include_tests=include_tests, min_confidence=min_confidence,
         )
 
+    def trace_dependencies(
+        self,
+        target: str,
+        dependents: bool = True,
+        dependencies: bool = False,
+        max_depth: int = 5,
+        include_tests: bool = False,
+        min_confidence: float = 0.5,
+    ) -> dict:
+        """Trace dependencies — wrapper around impact with boolean params."""
+        results: dict = {}
+        if dependents:
+            results["dependents"] = analyse_impact(
+                self.db, self._get_graph(), target,
+                direction="upstream", max_depth=max_depth,
+                include_tests=include_tests, min_confidence=min_confidence,
+            )
+        if dependencies:
+            results["dependencies"] = analyse_impact(
+                self.db, self._get_graph(), target,
+                direction="downstream", max_depth=max_depth,
+                include_tests=include_tests, min_confidence=min_confidence,
+            )
+        if not dependents and not dependencies:
+            results["dependents"] = analyse_impact(
+                self.db, self._get_graph(), target,
+                direction="upstream", max_depth=max_depth,
+                include_tests=include_tests, min_confidence=min_confidence,
+            )
+        return results
+
     def detect_changes(
         self,
         scope: str = "HEAD~1..HEAD",
@@ -196,6 +255,79 @@ class QueryEngine:
     ) -> dict:
         """Map git diff to affected symbols — delegates to query.changes module."""
         return _detect_changes(self.db, scope=scope, base_ref=base_ref, repo_path=repo_path)
+
+    def diff_analysis(
+        self,
+        diff_spec: str = "HEAD~1..HEAD",
+        repo_path: str | None = None,
+    ) -> dict:
+        """Unified diff analysis — parses diff_spec as either a range or base ref."""
+        if ".." in diff_spec:
+            return _detect_changes(self.db, scope=diff_spec, repo_path=repo_path)
+        return _detect_changes(self.db, base_ref=diff_spec, repo_path=repo_path)
+
+    def explore_structure(self, repo_name: str | None = None) -> dict:
+        """Return clusters AND folder hierarchy in one call."""
+        clusters = self.get_clusters(repo_name=repo_name)
+
+        # Build a simple folder tree from File nodes.
+        folder_tree: dict[str, list[str]] = {}
+        for node in self.db.get_nodes_by_label(NodeLabel.FOLDER):
+            children: list[str] = []
+            for edge in self.db.get_edges_from(node.id, edge_type=EdgeType.CONTAINS):
+                child = self.db.get_node_by_id(edge.target_id)
+                if child:
+                    children.append(child.name)
+            if children:
+                folder_tree[node.file_path or node.name] = children
+
+        return {"clusters": clusters, "folder_tree": folder_tree}
+
+    def health_check(self) -> dict:
+        """Report index staleness and coverage metrics."""
+        import datetime
+
+        meta = {}
+        for key in ("repo_name", "repo_root", "indexed_at"):
+            meta[key] = self.db.get_meta(key)
+
+        assert self.db.conn is not None
+        node_count = self.db.conn.execute("SELECT COUNT(*) FROM nodes").fetchone()[0]
+        edge_count = self.db.conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+
+        # Coverage: what fraction of symbol nodes have at least one edge?
+        symbol_count = self.db.conn.execute(
+            "SELECT COUNT(*) FROM nodes WHERE label IN ('Function','Class','Method','Interface')"
+        ).fetchone()[0]
+        connected_count = self.db.conn.execute(
+            """SELECT COUNT(DISTINCT n.id) FROM nodes n
+               JOIN edges e ON n.id = e.source_id OR n.id = e.target_id
+               WHERE n.label IN ('Function','Class','Method','Interface')"""
+        ).fetchone()[0]
+        coverage = connected_count / symbol_count if symbol_count > 0 else 0.0
+
+        # Staleness
+        indexed_at = meta.get("indexed_at")
+        staleness_hours = None
+        if indexed_at:
+            try:
+                dt = datetime.datetime.fromisoformat(indexed_at)
+                delta = datetime.datetime.now(datetime.timezone.utc) - dt.replace(
+                    tzinfo=datetime.timezone.utc
+                )
+                staleness_hours = round(delta.total_seconds() / 3600, 1)
+            except (ValueError, TypeError):
+                pass
+
+        return {
+            "meta": meta,
+            "node_count": node_count,
+            "edge_count": edge_count,
+            "symbol_count": symbol_count,
+            "coverage": round(coverage, 3),
+            "staleness_hours": staleness_hours,
+            "healthy": coverage > 0.3 and (staleness_hours is None or staleness_hours < 168),
+        }
 
     def rename(
         self,
@@ -366,7 +498,7 @@ class QueryEngine:
         steps: list[dict] = []
         seen: set[str] = set()
 
-        for edge in self.db.get_edges_from(process_id, edge_type=EdgeType.STEP_IN_PROCESS):
+        for edge in self.db.get_edges_from(process_id, edge_type=EdgeType.PARTICIPATES_IN):
             step_node = self.db.get_node_by_id(edge.target_id)
             if step_node is not None and step_node.id not in seen:
                 seen.add(step_node.id)
@@ -379,7 +511,7 @@ class QueryEngine:
                     "signature": step_node.signature,
                 })
 
-        for edge in self.db.get_edges_to(process_id, edge_type=EdgeType.STEP_IN_PROCESS):
+        for edge in self.db.get_edges_to(process_id, edge_type=EdgeType.PARTICIPATES_IN):
             step_node = self.db.get_node_by_id(edge.source_id)
             if step_node is not None and step_node.id not in seen:
                 seen.add(step_node.id)

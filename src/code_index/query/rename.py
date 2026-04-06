@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 
-from code_index.config import CONFIDENCE_TEXT_MATCH, EdgeType
+from code_index.config import CONFIDENCE_MODERATE, EdgeType
 from code_index.query.helpers import node_to_dict, resolve_node
 from code_index.storage.db import IndexDatabase
 
@@ -133,7 +133,7 @@ def _grep_text_matches(
                         "old_text": symbol_name,
                         "new_text": new_name,
                         "kind": "text_match",
-                        "confidence": CONFIDENCE_TEXT_MATCH,
+                        "confidence": CONFIDENCE_MODERATE,
                     })
     except (subprocess.TimeoutExpired, FileNotFoundError):
         pass

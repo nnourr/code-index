@@ -23,14 +23,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     signature       TEXT,
     docstring       TEXT,
     content         TEXT,
-    cohesion        REAL,
-    symbol_count    INTEGER,
-    keywords        TEXT,          -- JSON array
-    description     TEXT,
-    process_type    TEXT,
-    step_count      INTEGER,
-    entry_point_id  TEXT,
-    terminal_id     TEXT
+    properties      TEXT           -- JSON object for label-specific metadata
 );
 """
 
@@ -81,6 +74,7 @@ _CREATE_INDEXES = [
 
 
 def _node_to_row(node: Node) -> tuple:
+    props = json.dumps(node.properties) if node.properties else None
     return (
         node.id,
         node.name,
@@ -93,20 +87,13 @@ def _node_to_row(node: Node) -> tuple:
         node.signature,
         node.docstring,
         node.content,
-        node.cohesion,
-        node.symbol_count,
-        json.dumps(node.keywords) if node.keywords is not None else None,
-        node.description,
-        node.process_type,
-        node.step_count,
-        node.entry_point_id,
-        node.terminal_id,
+        props,
     )
 
 
 def _row_to_node(row: sqlite3.Row) -> Node:
-    kw_raw = row["keywords"]
-    keywords = json.loads(kw_raw) if kw_raw is not None else None
+    props_raw = row["properties"]
+    properties = json.loads(props_raw) if props_raw else {}
     return Node(
         id=row["id"],
         name=row["name"],
@@ -119,14 +106,7 @@ def _row_to_node(row: sqlite3.Row) -> Node:
         signature=row["signature"],
         docstring=row["docstring"],
         content=row["content"],
-        cohesion=row["cohesion"],
-        symbol_count=row["symbol_count"],
-        keywords=keywords,
-        description=row["description"],
-        process_type=row["process_type"],
-        step_count=row["step_count"],
-        entry_point_id=row["entry_point_id"],
-        terminal_id=row["terminal_id"],
+        properties=properties,
     )
 
 
@@ -186,10 +166,8 @@ class IndexDatabase:
         sql = """
             INSERT OR REPLACE INTO nodes (
                 id, name, label, file_path, start_line, end_line, language,
-                is_exported, signature, docstring, content, cohesion,
-                symbol_count, keywords, description, process_type,
-                step_count, entry_point_id, terminal_id
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                is_exported, signature, docstring, content, properties
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
         """
         rows = [_node_to_row(n) for n in nodes]
         assert self.conn is not None

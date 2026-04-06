@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Iterator
+from typing import Any, Iterator
 
 
 def make_node_id(file_path: str, name: str, label: str, start_line: int) -> str:
@@ -16,7 +16,11 @@ def make_node_id(file_path: str, name: str, label: str, start_line: int) -> str:
 
 @dataclass
 class Node:
-    """A single vertex in the knowledge graph."""
+    """A single vertex in the knowledge graph.
+
+    Core fields live as top-level attributes.  Label-specific metadata
+    (community cohesion, process steps, etc.) goes into ``properties``.
+    """
 
     id: str  # sha256(file_path + name + label + start_line)
     name: str
@@ -30,14 +34,84 @@ class Node:
     signature: str | None = None
     docstring: str | None = None
     content: str | None = None
-    cohesion: float | None = None
-    symbol_count: int | None = None
-    keywords: list[str] | None = None
-    description: str | None = None
-    process_type: str | None = None
-    step_count: int | None = None
-    entry_point_id: str | None = None
-    terminal_id: str | None = None
+
+    # Generic property bag for label-specific metadata.
+    # Community nodes: cohesion, symbol_count, keywords, description
+    # Process nodes: process_type, step_count, entry_point_id, terminal_id
+    properties: dict[str, Any] = field(default_factory=dict)
+
+    # ── Convenience accessors for common properties ────────────────
+    @property
+    def cohesion(self) -> float | None:
+        return self.properties.get("cohesion")
+
+    @cohesion.setter
+    def cohesion(self, value: float | None) -> None:
+        if value is not None:
+            self.properties["cohesion"] = value
+
+    @property
+    def symbol_count(self) -> int | None:
+        return self.properties.get("symbol_count")
+
+    @symbol_count.setter
+    def symbol_count(self, value: int | None) -> None:
+        if value is not None:
+            self.properties["symbol_count"] = value
+
+    @property
+    def keywords(self) -> list[str] | None:
+        return self.properties.get("keywords")
+
+    @keywords.setter
+    def keywords(self, value: list[str] | None) -> None:
+        if value is not None:
+            self.properties["keywords"] = value
+
+    @property
+    def process_type(self) -> str | None:
+        return self.properties.get("process_type")
+
+    @process_type.setter
+    def process_type(self, value: str | None) -> None:
+        if value is not None:
+            self.properties["process_type"] = value
+
+    @property
+    def step_count(self) -> int | None:
+        return self.properties.get("step_count")
+
+    @step_count.setter
+    def step_count(self, value: int | None) -> None:
+        if value is not None:
+            self.properties["step_count"] = value
+
+    @property
+    def entry_point_id(self) -> str | None:
+        return self.properties.get("entry_point_id")
+
+    @entry_point_id.setter
+    def entry_point_id(self, value: str | None) -> None:
+        if value is not None:
+            self.properties["entry_point_id"] = value
+
+    @property
+    def terminal_id(self) -> str | None:
+        return self.properties.get("terminal_id")
+
+    @terminal_id.setter
+    def terminal_id(self, value: str | None) -> None:
+        if value is not None:
+            self.properties["terminal_id"] = value
+
+    @property
+    def description(self) -> str | None:
+        return self.properties.get("description")
+
+    @description.setter
+    def description(self, value: str | None) -> None:
+        if value is not None:
+            self.properties["description"] = value
 
 
 @dataclass

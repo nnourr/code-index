@@ -78,18 +78,19 @@ def _find_repo_root(start: Path) -> Path:
 
 TOOLS: list[Tool] = [
     Tool(
-        name="query",
+        name="search",
         description=(
-            "Hybrid semantic + full-text search across the code knowledge graph. "
-            "Returns results grouped by business process."
+            "Unified search: if query matches a known symbol name, returns full "
+            "context (relationships, processes); otherwise performs hybrid "
+            "semantic + full-text search across the knowledge graph."
         ),
         inputSchema={
             "type": "object",
             "properties": {
-                "query_text": {"type": "string", "description": "The search query."},
+                "query_text": {"type": "string", "description": "The search query or symbol name."},
                 "task_context": {"type": "string", "description": "Optional context about the current task."},
                 "goal": {"type": "string", "description": "Optional high-level goal to bias results."},
-                "limit": {"type": "integer", "description": "Max results per group (default 10).", "default": 10},
+                "limit": {"type": "integer", "description": "Max results (default 10).", "default": 10},
                 "max_symbols": {"type": "integer", "description": "Max total symbols to consider (default 50).", "default": 50},
                 "include_content": {"type": "boolean", "description": "Include full source content in results.", "default": False},
             },
@@ -97,27 +98,18 @@ TOOLS: list[Tool] = [
         },
     ),
     Tool(
-        name="context",
-        description="Get 360-degree context for a symbol: relationships, processes, callers, callees, and metadata.",
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "description": "Symbol name to look up."},
-                "uid": {"type": "string", "description": "Unique node ID (alternative to name)."},
-                "file_path": {"type": "string", "description": "Disambiguate by file path."},
-                "include_content": {"type": "boolean", "description": "Include full source content.", "default": False},
-            },
-        },
-    ),
-    Tool(
-        name="impact",
-        description="Blast-radius analysis: BFS traversal to find all symbols affected by changing the target.",
+        name="trace_dependencies",
+        description=(
+            "Dependency tracing with depth grouping and confidence decay. "
+            "Finds all symbols affected by changing the target."
+        ),
         inputSchema={
             "type": "object",
             "properties": {
                 "target": {"type": "string", "description": "Symbol name to analyze."},
-                "direction": {"type": "string", "enum": ["upstream", "downstream"], "description": "Traversal direction (default upstream).", "default": "upstream"},
-                "max_depth": {"type": "integer", "description": "Maximum BFS depth (default 5).", "default": 5},
+                "dependents": {"type": "boolean", "description": "Include what depends on target (default true).", "default": True},
+                "dependencies": {"type": "boolean", "description": "Include what target depends on (default false).", "default": False},
+                "max_depth": {"type": "integer", "description": "Maximum traversal depth (default 5).", "default": 5},
                 "include_tests": {"type": "boolean", "description": "Include test files in results.", "default": False},
                 "min_confidence": {"type": "number", "description": "Minimum edge confidence threshold (default 0.5).", "default": 0.5},
             },
@@ -125,13 +117,12 @@ TOOLS: list[Tool] = [
         },
     ),
     Tool(
-        name="detect_changes",
+        name="diff_analysis",
         description="Map a git diff to affected symbols and processes in the knowledge graph.",
         inputSchema={
             "type": "object",
             "properties": {
-                "scope": {"type": "string", "description": "Git diff range (default 'HEAD~1..HEAD').", "default": "HEAD~1..HEAD"},
-                "base_ref": {"type": "string", "description": "Base ref for comparison (overrides scope)."},
+                "diff_spec": {"type": "string", "description": "Git diff range or base ref (default 'HEAD~1..HEAD').", "default": "HEAD~1..HEAD"},
                 "repo_path": {"type": "string", "description": "Path to the git repository."},
             },
         },
@@ -156,14 +147,19 @@ TOOLS: list[Tool] = [
         inputSchema={"type": "object", "properties": {}},
     ),
     Tool(
-        name="get_clusters",
-        description="Get all community/cluster nodes for a repository with cohesion scores and keywords.",
+        name="explore_structure",
+        description="Get community clusters AND folder hierarchy for a repository in one call.",
         inputSchema={
             "type": "object",
             "properties": {
                 "repo_name": {"type": "string", "description": "Repository name (optional, uses current repo)."},
             },
         },
+    ),
+    Tool(
+        name="health_check",
+        description="Report index staleness, coverage metrics, and overall health.",
+        inputSchema={"type": "object", "properties": {}},
     ),
 ]
 
@@ -173,13 +169,13 @@ TOOLS: list[Tool] = [
 # ---------------------------------------------------------------------------
 
 RESOURCES: list[Resource] = [
-    Resource(uri="code-index://repos", name="Indexed Repositories", description="List of all indexed repositories.", mimeType="application/json"),
-    Resource(uri="code-index://repos/{name}/context", name="Repository Context", description="Stats and staleness info for a repository.", mimeType="application/json"),
-    Resource(uri="code-index://repos/{name}/clusters", name="Repository Clusters", description="Community clusters detected in a repository.", mimeType="application/json"),
-    Resource(uri="code-index://repos/{name}/processes", name="Repository Processes", description="Business processes detected in a repository.", mimeType="application/json"),
-    Resource(uri="code-index://repos/{name}/processes/{process}", name="Process Detail", description="Step-by-step trace for a specific process.", mimeType="application/json"),
-    Resource(uri="code-index://repos/{name}/symbols/{name}", name="Symbol Detail", description="Full context for a specific symbol.", mimeType="application/json"),
-    Resource(uri="code-index://repos/{name}/stats", name="Repository Stats", description="Index statistics for a repository.", mimeType="application/json"),
+    Resource(uri="code-index://overview", name="Overview", description="List of all indexed repositories.", mimeType="application/json"),
+    Resource(uri="code-index://repo/{name}", name="Repository Info", description="Stats and context for a repository.", mimeType="application/json"),
+    Resource(uri="code-index://repo/{name}/modules", name="Modules", description="Community modules detected in a repository.", mimeType="application/json"),
+    Resource(uri="code-index://repo/{name}/flows", name="Flows", description="Execution flows detected in a repository.", mimeType="application/json"),
+    Resource(uri="code-index://repo/{name}/flows/{flow_name}", name="Flow Detail", description="Step-by-step trace for a specific flow.", mimeType="application/json"),
+    Resource(uri="code-index://repo/{name}/symbol/{qualified}", name="Symbol Detail", description="Full context for a specific symbol.", mimeType="application/json"),
+    Resource(uri="code-index://repo/{name}/metrics", name="Metrics", description="Index health metrics for a repository.", mimeType="application/json"),
 ]
 
 
@@ -194,7 +190,11 @@ def _parse_resource_uri(uri: str) -> dict[str, str]:
     parts = path.strip("/").split("/")
 
     result: dict[str, str] = {}
-    if len(parts) >= 2:
+    if parts[0] == "overview":
+        result["section"] = "overview"
+        return result
+
+    if len(parts) >= 2 and parts[0] == "repo":
         result["name"] = parts[1]
     if len(parts) >= 3:
         result["section"] = parts[2]
@@ -208,33 +208,85 @@ def _parse_resource_uri(uri: str) -> dict[str, str]:
 # Dispatchers
 # ---------------------------------------------------------------------------
 
+
+def _format_search_result(result: dict) -> str:
+    """Format a unified search result based on its mode."""
+    if result.get("mode") == "context":
+        return format_context_result(result)
+    return format_query_result(result)
+
+
+def _format_trace_result(result: dict) -> str:
+    """Format trace_dependencies output."""
+    parts: list[str] = []
+    if "dependents" in result:
+        parts.append("## Dependents (what depends on target)\n\n")
+        parts.append(format_impact_result(result["dependents"]))
+    if "dependencies" in result:
+        parts.append("\n## Dependencies (what target depends on)\n\n")
+        parts.append(format_impact_result(result["dependencies"]))
+    return "\n".join(parts) if parts else "No results."
+
+
+def _format_explore_result(result: dict) -> str:
+    """Format explore_structure output."""
+    parts: list[str] = [format_clusters_result(result.get("clusters", []))]
+    folder_tree = result.get("folder_tree", {})
+    if folder_tree:
+        parts.append("\n## Folder Hierarchy\n")
+        for folder, children in sorted(folder_tree.items()):
+            parts.append(f"- **{folder}/** — {', '.join(children[:10])}")
+            if len(children) > 10:
+                parts.append(f"  ... and {len(children) - 10} more")
+    return "\n".join(parts)
+
+
+def _format_health_result(result: dict) -> str:
+    """Format health_check output."""
+    meta = result.get("meta", {})
+    lines = [
+        "## Index Health\n",
+        f"- **Repository:** {meta.get('repo_name', 'unknown')}",
+        f"- **Nodes:** {result.get('node_count', 0):,}",
+        f"- **Edges:** {result.get('edge_count', 0):,}",
+        f"- **Symbols:** {result.get('symbol_count', 0):,}",
+        f"- **Coverage:** {result.get('coverage', 0):.1%}",
+    ]
+    staleness = result.get("staleness_hours")
+    if staleness is not None:
+        lines.append(f"- **Staleness:** {staleness:.1f} hours")
+    healthy = result.get("healthy", False)
+    lines.append(f"- **Status:** {'Healthy' if healthy else 'Needs re-indexing'}")
+    return "\n".join(lines)
+
+
 _TOOL_FORMATTERS = {
-    "query": lambda e, a: format_query_result(
-        e.query(query_text=a["query_text"], task_context=a.get("task_context"),
-                goal=a.get("goal"), limit=a.get("limit", 10),
-                max_symbols=a.get("max_symbols", 50), include_content=a.get("include_content", False))
+    "search": lambda e, a: _format_search_result(
+        e.search(query_text=a["query_text"], task_context=a.get("task_context"),
+                 goal=a.get("goal"), limit=a.get("limit", 10),
+                 max_symbols=a.get("max_symbols", 50), include_content=a.get("include_content", False))
     ),
-    "context": lambda e, a: format_context_result(
-        e.context(name=a.get("name"), uid=a.get("uid"),
-                  file_path=a.get("file_path"), include_content=a.get("include_content", False))
+    "trace_dependencies": lambda e, a: _format_trace_result(
+        e.trace_dependencies(target=a["target"],
+                             dependents=a.get("dependents", True),
+                             dependencies=a.get("dependencies", False),
+                             max_depth=a.get("max_depth", 5),
+                             include_tests=a.get("include_tests", False),
+                             min_confidence=a.get("min_confidence", 0.5))
     ),
-    "impact": lambda e, a: format_impact_result(
-        e.impact(target=a["target"], direction=a.get("direction", "upstream"),
-                 max_depth=a.get("max_depth", 5), include_tests=a.get("include_tests", False),
-                 min_confidence=a.get("min_confidence", 0.5))
-    ),
-    "detect_changes": lambda e, a: format_changes_result(
-        e.detect_changes(scope=a.get("scope", "HEAD~1..HEAD"),
-                         base_ref=a.get("base_ref"), repo_path=a.get("repo_path"))
+    "diff_analysis": lambda e, a: format_changes_result(
+        e.diff_analysis(diff_spec=a.get("diff_spec", "HEAD~1..HEAD"),
+                        repo_path=a.get("repo_path"))
     ),
     "rename": lambda e, a: format_rename_result(
         e.rename(symbol_name=a["symbol_name"], new_name=a["new_name"],
                  file_path=a.get("file_path"), dry_run=a.get("dry_run", True))
     ),
     "list_repos": lambda e, a: format_repos_result(e.list_repos()),
-    "get_clusters": lambda e, a: format_clusters_result(
-        e.get_clusters(repo_name=a.get("repo_name"))
+    "explore_structure": lambda e, a: _format_explore_result(
+        e.explore_structure(repo_name=a.get("repo_name"))
     ),
+    "health_check": lambda e, a: _format_health_result(e.health_check()),
 }
 
 
@@ -252,24 +304,24 @@ def _dispatch_resource(engine: QueryEngine, uri: str) -> str:
     section = parsed.get("section")
     repo_name = parsed.get("name")
 
-    if not repo_name:
+    if section == "overview" or not repo_name:
         return json.dumps(engine.list_repos(), indent=2, default=str)
 
-    if section == "context":
+    if not section:
         return json.dumps(engine.get_repo_context(repo_name=repo_name), indent=2, default=str)
-    if section == "clusters":
+    if section == "modules":
         return json.dumps(engine.get_clusters(repo_name=repo_name), indent=2, default=str)
-    if section == "processes" and parsed.get("detail"):
+    if section == "flows" and parsed.get("detail"):
         return json.dumps(
             engine.get_process_detail(repo_name=repo_name, process_name=parsed["detail"]),
             indent=2, default=str,
         )
-    if section == "processes":
+    if section == "flows":
         return json.dumps(engine.get_processes(repo_name=repo_name), indent=2, default=str)
-    if section == "symbols" and parsed.get("detail"):
+    if section == "symbol" and parsed.get("detail"):
         return json.dumps(engine.context(name=parsed["detail"]), indent=2, default=str)
-    if section == "stats":
-        return json.dumps(engine.get_repo_context(repo_name=repo_name), indent=2, default=str)
+    if section == "metrics":
+        return json.dumps(engine.health_check(), indent=2, default=str)
 
     return json.dumps({"error": f"Unknown resource: {uri}"})
 

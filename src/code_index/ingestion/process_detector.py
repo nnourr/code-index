@@ -18,20 +18,26 @@ from code_index.config import (
 )
 from code_index.graph.models import Edge, KnowledgeGraph, Node, make_node_id
 
-# ── Name patterns that suggest an entry point ──────────────────────────
-_ENTRY_PATTERN = re.compile(
-    r"("
-    r"^handle|^on[A-Z]|^process_|^do_|^perform_|^dispatch"
-    r"|Controller$|Handler$|Service$|View$"
-    r"|^main$|^run$|^start$|^execute$|^app$"
-    r"|^get_|^post_|^put_|^delete_|^patch_"  # HTTP methods
-    r"|^api_|^route_|^endpoint_|^view_"
-    r"|^webhook|^task_|^worker_|^consume"
-    r"|^test_|^setup$|^teardown$"  # test entry points
-    r"|^create_|^update_|^delete_|^list_"  # CRUD
-    r")",
-    re.IGNORECASE,
-)
+# ── Weighted entry-point scoring rubric ────────────────────────────────
+# Each category has (compiled regex, weight). Higher total = more likely entry.
+_ENTRY_SIGNALS: list[tuple[str, re.Pattern, int]] = [
+    ("cli_entry", re.compile(r"^(main|run|cli|app|execute)$"), 4),
+    ("http_handler", re.compile(r"^(get|post|put|delete|patch|head|options)_"), 3),
+    ("event_handler", re.compile(r"^on_[a-z]|^handle_[a-z]"), 3),
+    ("class_suffix", re.compile(r"(Controller|Handler|View|Endpoint|Router)$"), 2),
+    ("lifecycle", re.compile(r"^(setup|teardown|init|cleanup|dispose|close)$"), 2),
+    ("worker", re.compile(r"^(worker|task|job|consume|process)_"), 2),
+    ("test_entry", re.compile(r"^test_"), 1),
+]
+
+
+def _name_signal_score(name: str) -> int:
+    """Sum weights of all matching entry-point signal patterns."""
+    total = 0
+    for _category, pattern, weight in _ENTRY_SIGNALS:
+        if pattern.search(name):
+            total += weight
+    return total
 
 
 @dataclass
@@ -45,18 +51,23 @@ class ProcessConfig:
 # ── Helpers ─────────────────────────────────────────────────────────────
 
 
-def _bfs_traces(
+def _dfs_traces(
     entry_id: str,
     calls_out: dict[str, list[str]],
     cfg: ProcessConfig,
 ) -> list[list[str]]:
-    """BFS from *entry_id*, return all traces of length >= min_steps."""
-    traces: list[list[str]] = []
-    queue: list[tuple[str, list[str]]] = [(entry_id, [entry_id])]
-    max_traces = cfg.max_branching * 3
+    """DFS from *entry_id*, return all traces of length >= min_steps.
 
-    while queue and len(traces) < max_traces:
-        current, path = queue.pop(0)
+    DFS produces deeper, more focused traces than BFS — it follows
+    a single execution path to its end before branching.
+    """
+    traces: list[list[str]] = []
+    max_traces = cfg.max_branching * 3
+    # Stack-based DFS: (current_node, path_so_far)
+    stack: list[tuple[str, list[str]]] = [(entry_id, [entry_id])]
+
+    while stack and len(traces) < max_traces:
+        current, path = stack.pop()  # pop from end = DFS
         callees = calls_out.get(current, [])
 
         if not callees or len(path) >= cfg.max_trace_depth:
@@ -65,7 +76,7 @@ def _bfs_traces(
         else:
             for callee in callees[: cfg.max_branching]:
                 if callee not in path:  # avoid cycles
-                    queue.append((callee, path + [callee]))
+                    stack.append((callee, path + [callee]))
 
     return traces
 
@@ -201,17 +212,17 @@ def detect_processes(
     config: ProcessConfig | None = None,
     on_progress: Callable | None = None,
 ) -> tuple[list[Node], list[Edge]]:
-    """Detect execution flows.  Returns (Process nodes, STEP_IN_PROCESS edges).
+    """Detect execution flows.  Returns (Process nodes, PARTICIPATES_IN edges).
 
     Algorithm
     ---------
     1. Build call adjacency from CALLS edges.
-    2. Score & rank entry points (no internal callers).
-    3. BFS trace from each entry point.
+    2. Score & rank entry points via weighted rubric (multiplicative model).
+    3. DFS trace from each entry point (deeper, more focused traces).
     3b. Coverage pass for uncovered call-graph nodes.
     3c. Import-flow pass for nodes with no call edges.
-    4. Deduplicate traces (keep longest per entry/terminal pair).
-    5. Create Process nodes and STEP_IN_PROCESS edges.
+    4. Deduplicate traces via Jaccard similarity (>70% overlap = redundant).
+    5. Create Process nodes and PARTICIPATES_IN edges.
     """
     cfg = config or ProcessConfig()
 
@@ -228,45 +239,45 @@ def detect_processes(
     callable_ids: set[str] = set(calls_out) | set(calls_in)
 
     # ------------------------------------------------------------------
-    # 2. Find & score entry points (no internal callers)
+    # 2. Find & score entry points (multiplicative model)
     # ------------------------------------------------------------------
-    entry_scores: list[tuple[str, int]] = []
+    entry_scores: list[tuple[str, float]] = []
     for nid in callable_ids:
         node = graph.get_node(nid)
         if node is None:
             continue
 
+        # Base score from name pattern matching (weighted rubric)
+        base = max(_name_signal_score(node.name), 1)
+
+        # Multiplicative modifiers
+        export_mult = 2.0 if node.is_exported else 1.0
+
         internal_callers = len(calls_in.get(nid, []))
-        score = 0
-
-        # No internal callers = strong entry point signal
         if internal_callers == 0:
-            score += 4
+            caller_mult = 3.0  # no callers = strong entry signal
         elif internal_callers <= 2:
-            score += 1  # few callers — still potentially an entry point
+            caller_mult = 1.5
+        else:
+            caller_mult = 0.3  # many callers = unlikely entry point
 
-        if node.is_exported:
-            score += 3
-        if _ENTRY_PATTERN.search(node.name):
-            score += 2
-        if node.signature and "@" in (node.docstring or ""):
-            score += 1  # heuristic: decorated
+        score = base * export_mult * caller_mult
 
-        # Only consider nodes with some entry-point signal
-        if score >= 3:
+        # Only consider nodes with meaningful entry-point signal
+        if score >= 3.0:
             entry_scores.append((nid, score))
 
     # Sort by score descending (stable sort keeps discovery order for ties)
     entry_scores.sort(key=lambda pair: pair[1], reverse=True)
 
     # ------------------------------------------------------------------
-    # 3. BFS trace from top entry points (quality pass)
+    # 3. DFS trace from top entry points (quality pass)
     # ------------------------------------------------------------------
     all_traces: list[list[str]] = []
     covered_nodes: set[str] = set()
 
     for entry_id, _score in entry_scores[:cfg.max_processes]:
-        traces = _bfs_traces(entry_id, calls_out, cfg)
+        traces = _dfs_traces(entry_id, calls_out, cfg)
         all_traces.extend(traces)
         for t in traces:
             covered_nodes.update(t)
@@ -325,15 +336,29 @@ def detect_processes(
         on_progress(len(all_traces))
 
     # ------------------------------------------------------------------
-    # 4. Deduplicate: keep longest per (entry, terminal) pair
+    # 4. Deduplicate via Jaccard similarity merging
     # ------------------------------------------------------------------
-    best: dict[tuple[str, str], list[str]] = {}
-    for trace in all_traces:
-        key = (trace[0], trace[-1])
-        if key not in best or len(trace) > len(best[key]):
-            best[key] = trace
+    # Sort by length descending so longer traces are kept when merging.
+    all_traces.sort(key=len, reverse=True)
+    unique_traces: list[list[str]] = []
+    trace_sets: list[set[str]] = []
 
-    unique_traces = list(best.values())
+    for trace in all_traces:
+        t_set = set(trace)
+        is_redundant = False
+        for existing_set in trace_sets:
+            # Jaccard similarity: |intersection| / |union|
+            intersection = len(t_set & existing_set)
+            union = len(t_set | existing_set)
+            if union > 0 and intersection / union > 0.7:
+                is_redundant = True
+                break
+        if not is_redundant:
+            unique_traces.append(trace)
+            trace_sets.append(t_set)
+
+    # Cap at max_processes
+    unique_traces = unique_traces[:cfg.max_processes]
 
     # ------------------------------------------------------------------
     # 5. Create Process nodes
@@ -367,22 +392,24 @@ def detect_processes(
             id=process_id,
             name=process_name,
             label=NodeLabel.PROCESS,
-            process_type=process_type,
-            step_count=len(trace),
-            entry_point_id=trace[0],
-            terminal_id=trace[-1],
+            properties={
+                "process_type": process_type,
+                "step_count": len(trace),
+                "entry_point_id": trace[0],
+                "terminal_id": trace[-1],
+            },
         )
         process_nodes.append(process_node)
 
         # ------------------------------------------------------------------
-        # 6. Create STEP_IN_PROCESS edges (1-indexed)
+        # 6. Create PARTICIPATES_IN edges (1-indexed)
         # ------------------------------------------------------------------
         for step_idx, node_id in enumerate(trace, start=1):
             step_edges.append(
                 Edge(
                     source_id=process_id,
                     target_id=node_id,
-                    type=EdgeType.STEP_IN_PROCESS,
+                    type=EdgeType.PARTICIPATES_IN,
                     step=step_idx,
                 )
             )

@@ -703,7 +703,7 @@ class TypeScriptParser(BaseParser):
             symbols.append(
                 ParsedSymbol(
                     name=name,
-                    kind="Enum",
+                    kind="Class",  # enums modelled as Class with enum marker
                     start_line=start_line,
                     end_line=end_line,
                     signature=None,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from code_index.config import CALLABLE_LABELS, CONFIDENCE_AMBIGUOUS_MAX, EdgeType
+from code_index.config import CALLABLE_LABELS, CONFIDENCE_WEAK, EdgeType
 from code_index.graph.models import Edge, KnowledgeGraph, Node
 from code_index.ingestion.import_resolver import SymbolTable
 from code_index.ingestion.parser_base import ParseResult
@@ -70,7 +70,7 @@ def _pick_best_candidate(
     # Give up on disambiguation — take the first at highest confidence
     # but lower the confidence to indicate ambiguity
     node_id, reason, confidence = sorted_cands[0]
-    return (node_id, "ambiguous-best", min(confidence, CONFIDENCE_AMBIGUOUS_MAX))
+    return (node_id, "ambiguous-best", min(confidence, CONFIDENCE_WEAK))
 
 
 def _find_enclosing_function(
@@ -127,9 +127,9 @@ def process_calls(
 
     Confidence tiers (from ``SymbolTable.resolve``):
 
-    * same-file:       1.0
-    * import-resolved:  0.8
-    * fuzzy-global:     0.5
+    * same-file:       0.95 (definite)
+    * import-resolved:  0.75 (strong)
+    * fuzzy-global:     0.35 (weak)
     """
     edges: list[Edge] = []
 
