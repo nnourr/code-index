@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "code-index": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "/Users/nour/.superset/worktrees/code index/Noureldeen-Ahmed/in-this-brand-new-project-i-want-to-create-a-code", "python", "-m", "code_index.server"]
+    }
+  }
+}

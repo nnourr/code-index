@@ -1,0 +1,5 @@
+{
+  "name": "code-index",
+  "description": "Code intelligence system — indexes codebases into a knowledge graph for semantic search, impact analysis, and code exploration",
+  "version": "0.1.0"
+}
