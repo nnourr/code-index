@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "code-index": {
+      "type": "stdio",
+      "command": "/Users/nour/.local/share/uv/tools/code-index/bin/python",
+      "args": [
+        "-m",
+        "code_index.server"
+      ]
+    }
+  }
+}
