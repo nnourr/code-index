@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -19,19 +18,17 @@ _PACKAGE_ROOT = Path(__file__).resolve().parent
 _BUNDLED_SKILLS_DIR = _PACKAGE_ROOT / "skills"
 
 
-def _code_index_python() -> str:
-    """Return the path to the Python interpreter inside the uv tool venv."""
-    try:
-        uv_tool_dir = subprocess.check_output(
-            ["uv", "tool", "dir"], text=True
-        ).strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        # Fallback: the interpreter running this process
-        return sys.executable
-    candidate = Path(uv_tool_dir) / "code-index" / "bin" / "python"
-    if candidate.exists():
-        return str(candidate)
-    return sys.executable
+def _code_index_command() -> tuple[str, list[str]]:
+    """Return the (command, args) to start the MCP server.
+
+    Prefers the ``code-index`` CLI entry-point (installed by ``uv tool``)
+    because Claude Code's sandbox can fail to spawn deep venv Python paths.
+    Falls back to invoking the current interpreter with ``-m code_index.server``.
+    """
+    cli = shutil.which("code-index")
+    if cli:
+        return cli, ["mcp"]
+    return sys.executable, ["-m", "code_index.server"]
 
 
 # ---------------------------------------------------------------------------
@@ -166,7 +163,7 @@ def _index_repo(repo_path: Path, *, force: bool) -> None:
 
 def _write_mcp_json(claude_dir: Path) -> None:
     mcp_json = claude_dir / "mcp.json"
-    python_path = _code_index_python()
+    command, args = _code_index_command()
 
     data = {}
     if mcp_json.exists():
@@ -178,8 +175,8 @@ def _write_mcp_json(claude_dir: Path) -> None:
     servers = data.setdefault("mcpServers", {})
     servers["code-index"] = {
         "type": "stdio",
-        "command": python_path,
-        "args": ["-m", "code_index.server"],
+        "command": command,
+        "args": args,
     }
 
     mcp_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
