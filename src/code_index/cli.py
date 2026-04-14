@@ -348,6 +348,35 @@ def mcp() -> None:
 
 
 # ---------------------------------------------------------------------------
+# setup
+# ---------------------------------------------------------------------------
+
+
+@main.command()
+@click.argument("path", default=".")
+@click.option("--skip-index", is_flag=True, help="Skip indexing (configure only).")
+@click.option("--force", "-f", is_flag=True, help="Re-index even if already indexed.")
+def setup(path: str, skip_index: bool, force: bool) -> None:
+    """Set up code-index for a repository.
+
+    Indexes the repo, configures the MCP server, installs skills, and
+    creates CLAUDE.md guidelines — everything needed for Claude Code to
+    use the knowledge graph automatically.
+    """
+    from code_index.setup import run_setup
+
+    repo_path = Path(path).resolve()
+    if not repo_path.is_dir():
+        click.echo(f"Error: {repo_path} is not a directory.", err=True)
+        sys.exit(1)
+    if not (repo_path / ".git").exists():
+        click.echo(f"Error: {repo_path} is not a git repository.", err=True)
+        sys.exit(1)
+
+    run_setup(repo_path, skip_index=skip_index, force_index=force)
+
+
+# ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 

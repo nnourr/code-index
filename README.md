@@ -15,13 +15,32 @@ You can use it from the **CLI** or through an **MCP (Model Context Protocol) ser
 ./install.sh
 ```
 
-This builds the package and installs the `code-index` binary to `~/.local/bin/`. Make sure `~/.local/bin` is on your `PATH`.
+This builds the package and installs the `code-index` binary via `uv tool install`. Make sure `~/.local/bin` is on your `PATH`.
 
-To verify:
+## Quick Setup
+
+After installing, run this inside any git repo:
 
 ```bash
-code-index --help
+code-index setup
 ```
+
+This does everything in one command:
+1. Indexes the repository (builds the knowledge graph)
+2. Configures the MCP server (`.claude/mcp.json`)
+3. Enables all MCP tools (`.claude/settings.local.json`)
+4. Installs skills (`.claude/skills/`)
+5. Creates `CLAUDE.md` with guidelines that enforce MCP usage
+6. Updates `.gitignore`
+
+Options:
+```bash
+code-index setup --force        # re-index even if already indexed
+code-index setup --skip-index   # configure Claude Code without re-indexing
+code-index setup /path/to/repo  # set up a different repo
+```
+
+Start a new Claude Code session afterward and the knowledge graph is ready to use.
 
 ## CLI quick reference
 
@@ -45,33 +64,25 @@ The MCP server speaks **stdio** and registers tools plus `code-index://` resourc
 
 ### Claude Code
 
-After running `./install.sh`, add the MCP server to your project's `.mcp.json`:
+The easiest way is `code-index setup` — it handles everything. For manual setup:
 
-```json
+```bash
+# Option 1: claude mcp add (global)
+claude mcp add code-index -- "$(uv tool dir)/code-index/bin/python" -m code_index.server
+
+# Option 2: project .claude/mcp.json
+cat > .claude/mcp.json <<EOF
 {
   "mcpServers": {
     "code-index": {
       "type": "stdio",
-      "command": "/Users/YOUR_USERNAME/.local/share/uv/tools/code-index/bin/python",
+      "command": "$(uv tool dir)/code-index/bin/python",
       "args": ["-m", "code_index.server"]
     }
   }
 }
+EOF
 ```
-
-Replace `YOUR_USERNAME` with your actual username. To find the exact path:
-
-```bash
-echo "$(uv tool dir)/code-index/bin/python"
-```
-
-You can also use the `claude mcp add` command:
-
-```bash
-claude mcp add code-index -- "$(uv tool dir)/code-index/bin/python" -m code_index.server
-```
-
-This registers it globally so it's available in every project.
 
 > **Tip:** If the repo isn't indexed yet, the first tool call will auto-index it. This takes a minute or two for large repos — after that, all queries are instant.
 

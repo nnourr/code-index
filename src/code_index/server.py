@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,8 @@ from code_index import config
 from code_index.storage.db import IndexDatabase
 from code_index.embeddings.engine import EmbeddingEngine
 from code_index.query.engine import QueryEngine
+
+logger = logging.getLogger(__name__)
 from code_index.server_formatters import (
     format_changes_result,
     format_clusters_result,
@@ -39,15 +43,26 @@ def _get_engine() -> QueryEngine:
     if _engine is not None:
         return _engine
 
-    repo_path = _find_repo_root(Path.cwd())
+    override = os.environ.get("CODE_INDEX_REPO")
+    repo_path = _find_repo_root(Path(override) if override else Path.cwd())
     storage_path = repo_path / config.INDEX_DIR_NAME
     db_path = storage_path / config.DB_FILENAME
     faiss_path = storage_path / config.FAISS_FILENAME
 
     if not db_path.exists():
-        raise RuntimeError(
-            f"No code-index database found at {db_path}. "
-            "Run `code-index analyze` first."
+        logger.info("No index found for %s — auto-indexing now…", repo_path)
+        from code_index.ingestion.pipeline import run_pipeline
+
+        result = run_pipeline(repo_path, skip_embeddings=False)
+        if not result.success:
+            raise RuntimeError(
+                f"Auto-indexing failed for {repo_path}: {result.error}"
+            )
+        logger.info(
+            "Auto-index complete in %.1fs — %d nodes, %d edges",
+            result.duration_seconds,
+            result.stats.get("nodes", 0),
+            result.stats.get("edges", 0),
         )
 
     _db = IndexDatabase(db_path)
