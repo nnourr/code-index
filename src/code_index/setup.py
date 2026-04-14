@@ -27,7 +27,9 @@ def _code_index_command() -> tuple[str, list[str]]:
     """
     cli = shutil.which("code-index")
     if cli:
-        return cli, ["mcp"]
+        # Use bare command name so the MCP config stays portable and avoids
+        # absolute paths that may be blocked by Claude Code's sandbox.
+        return "code-index", ["mcp"]
     return sys.executable, ["-m", "code_index.server"]
 
 
@@ -100,8 +102,8 @@ def run_setup(
     claude_dir = repo_path / ".claude"
     claude_dir.mkdir(exist_ok=True)
 
-    # ── 3. MCP config ────────────────────────────────────────────────
-    _write_mcp_json(claude_dir)
+    # ── 3. MCP config (lives in repo root, not .claude/) ────────────
+    _write_mcp_json(repo_path)
 
     # ── 4. Settings ──────────────────────────────────────────────────
     _write_settings(claude_dir)
@@ -120,7 +122,7 @@ def run_setup(
     print()
     print("  Installed:")
     print(f"    - Knowledge graph index   .code-index/")
-    print(f"    - MCP server config       .claude/mcp.json")
+    print(f"    - MCP server config       .mcp.json")
     print(f"    - Claude settings         .claude/settings.local.json")
     print(f"    - Skills                  .claude/skills/")
     print(f"    - Usage guidelines        CLAUDE.md")
@@ -161,8 +163,8 @@ def _index_repo(repo_path: Path, *, force: bool) -> None:
         sys.exit(1)
 
 
-def _write_mcp_json(claude_dir: Path) -> None:
-    mcp_json = claude_dir / "mcp.json"
+def _write_mcp_json(repo_dir: Path) -> None:
+    mcp_json = repo_dir / ".mcp.json"
     command, args = _code_index_command()
 
     data = {}
@@ -180,7 +182,7 @@ def _write_mcp_json(claude_dir: Path) -> None:
     }
 
     mcp_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    _print(f"MCP config written to .claude/mcp.json")
+    _print(f"MCP config written to .mcp.json")
 
 
 def _write_settings(claude_dir: Path) -> None:
