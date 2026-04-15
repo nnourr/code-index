@@ -49,6 +49,11 @@ class EmbeddingEngine:
 
         On first call the model is downloaded from Hugging Face Hub and cached
         locally.  All subsequent loads use the cache and never contact HF Hub.
+
+        We cap ``max_seq_length`` to :pydata:`config.EMBEDDING_MAX_SEQ_LENGTH`:
+        without this, a single long node in a batch pads the whole batch to
+        the model's native context (32K for Jina code embeddings), which can
+        explode activation memory.
         """
         from sentence_transformers import SentenceTransformer
 
@@ -61,19 +66,42 @@ class EmbeddingEngine:
             logger.info("Model not cached — downloading from Hugging Face Hub")
             self.model = SentenceTransformer(self.model_name)
 
+        # Hard cap sequence length regardless of model default.
+        self.model.max_seq_length = config.EMBEDDING_MAX_SEQ_LENGTH
 
-    def embed_texts(self, texts: list[str]) -> np.ndarray:
+
+    def embed_texts(self, texts: list[str], *, is_query: bool = False) -> np.ndarray:
         """Batch-embed *texts*.
 
         Returns an ``(N, EMBEDDING_DIM)`` float32 array, L2-normalised so that
         inner-product == cosine similarity.
+
+        Applies the jina-code-embeddings task-specific instruction prefix
+        (nl2code task) and truncates the native embedding to
+        :pydata:`config.EMBEDDING_DIM` via Matryoshka representation learning,
+        re-normalising afterwards.
         """
         if not self.model:
             self.load_model()
         assert self.model is not None
-        embeddings: np.ndarray = self.model.encode(
-            texts, normalize_embeddings=True, show_progress_bar=False
+
+        prompt = (
+            config.EMBEDDING_QUERY_PROMPT
+            if is_query
+            else config.EMBEDDING_DOCUMENT_PROMPT
         )
+        # Encode without ST's internal normalisation so we can slice first.
+        embeddings: np.ndarray = self.model.encode(
+            texts,
+            prompt=prompt,
+            normalize_embeddings=False,
+            show_progress_bar=False,
+        )
+        # Matryoshka truncation + L2 re-normalisation.
+        embeddings = embeddings[:, : config.EMBEDDING_DIM]
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        embeddings = embeddings / norms
         return embeddings.astype(np.float32)
 
     # ── Index building ─────────────────────────────────────────────
@@ -83,7 +111,7 @@ class EmbeddingEngine:
         nodes: list[Node],
         db: IndexDatabase,
         on_progress: Callable[[float, str], None] | None = None,
-        batch_size: int = 64,
+        batch_size: int = config.EMBEDDING_BATCH_SIZE,
     ) -> None:
         """Embed all embeddable nodes and build a FAISS index.
 
@@ -156,7 +184,7 @@ class EmbeddingEngine:
         if self.index is None or self.index.ntotal == 0:
             return []
 
-        query_vec = self.embed_texts([query])  # (1, dim)
+        query_vec = self.embed_texts([query], is_query=True)  # (1, dim)
         # Clamp k to the number of indexed vectors.
         k = min(k, self.index.ntotal)
         scores, indices = self.index.search(query_vec, k)

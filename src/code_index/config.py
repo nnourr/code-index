@@ -12,8 +12,19 @@ FAISS_FILENAME = "embeddings.faiss"
 REGISTRY_PATH = Path.home() / ".code-index" / "registry.json"
 
 # ── Embedding settings ──────────────────────────────────────────────
-EMBEDDING_MODEL = "all-MiniLM-L6-v2"
-EMBEDDING_DIM = 384
+# Jina code embeddings 0.5B: code-specific, 32K native context, Matryoshka-trained.
+# Native dim is 896; truncated to 512 via MRL for a smaller FAISS index.
+# max_seq_length capped to 512 tokens to prevent activation-memory blowup on
+# batches that contain very long nodes (see engine.load_model).
+EMBEDDING_MODEL = "jinaai/jina-code-embeddings-0.5b"
+EMBEDDING_DIM = 512
+EMBEDDING_MAX_SEQ_LENGTH = 512
+EMBEDDING_BATCH_SIZE = 64
+
+# Task-specific instruction prefixes (nl2code task).
+# Queries are natural-language; documents are code snippets.
+EMBEDDING_QUERY_PROMPT = "Find the most relevant code snippet given the following query:\n"
+EMBEDDING_DOCUMENT_PROMPT = "Candidate code snippet:\n"
 
 # ── Language support ────────────────────────────────────────────────
 SUPPORTED_EXTENSIONS: dict[str, str] = {
