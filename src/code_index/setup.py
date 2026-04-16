@@ -136,28 +136,39 @@ def run_setup(
 
 
 def _index_repo(repo_path: Path, *, force: bool) -> None:
-    from code_index.ingestion.pipeline import run_pipeline, PipelineProgress
+    from code_index.ingestion.pipeline import (
+        run_pipeline,
+        run_incremental_pipeline,
+        PipelineProgress,
+    )
 
     storage_path = repo_path / config.INDEX_DIR_NAME
     db_path = storage_path / config.DB_FILENAME
 
-    if db_path.exists() and not force:
-        _print("Repository already indexed. Use --force to re-index.")
-        return
-
     def on_progress(progress: PipelineProgress) -> None:
         print(f"    {progress.phase}: {progress.message}")
 
-    _print("Indexing repository...")
-    result = run_pipeline(repo_path, on_progress=on_progress, skip_embeddings=False)
+    if db_path.exists() and not force:
+        _print("Existing index found — running incremental update...")
+        result = run_incremental_pipeline(
+            repo_path, on_progress=on_progress, skip_embeddings=False
+        )
+    else:
+        _print("Indexing repository...")
+        result = run_pipeline(
+            repo_path, on_progress=on_progress, skip_embeddings=False
+        )
 
     if result.success:
         stats = result.stats
-        _print(
-            f"Index complete in {result.duration_seconds:.1f}s — "
-            f"{stats.get('nodes', 0)} nodes, {stats.get('edges', 0)} edges, "
-            f"{stats.get('embeddings', 0)} embeddings"
-        )
+        if stats.get("skipped"):
+            _print("No changes detected — index is up to date.")
+        else:
+            _print(
+                f"Index complete in {result.duration_seconds:.1f}s — "
+                f"{stats.get('nodes', 0)} nodes, {stats.get('edges', 0)} edges, "
+                f"{stats.get('embeddings', 0)} embeddings"
+            )
     else:
         print(f"  [x] Indexing failed: {result.error}", file=sys.stderr)
         sys.exit(1)

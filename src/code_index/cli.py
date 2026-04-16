@@ -25,7 +25,7 @@ def main() -> None:
 
 @main.command()
 @click.argument("path", default=".")
-@click.option("--force", "-f", is_flag=True, help="Re-index even if already indexed.")
+@click.option("--force", "-f", is_flag=True, help="Force full re-index from scratch.")
 @click.option(
     "--embeddings/--no-embeddings",
     default=True,
@@ -33,8 +33,16 @@ def main() -> None:
 )
 @click.option("--verbose", "-v", is_flag=True, help="Show detailed progress.")
 def analyze(path: str, force: bool, embeddings: bool, verbose: bool) -> None:
-    """Index a repository."""
-    from code_index.ingestion.pipeline import run_pipeline, PipelineProgress
+    """Index a repository.
+
+    Without --force, automatically runs an incremental update if an
+    existing index is found — only re-embedding nodes from changed files.
+    """
+    from code_index.ingestion.pipeline import (
+        run_pipeline,
+        run_incremental_pipeline,
+        PipelineProgress,
+    )
 
     repo_path = Path(path).resolve()
     if not repo_path.is_dir():
@@ -43,14 +51,6 @@ def analyze(path: str, force: bool, embeddings: bool, verbose: bool) -> None:
 
     storage_path = repo_path / config.INDEX_DIR_NAME
     db_path = storage_path / config.DB_FILENAME
-
-    # Check if already indexed
-    if db_path.exists() and not force:
-        click.echo(
-            f"Repository already indexed at {storage_path}.\n"
-            "Use --force to re-index."
-        )
-        return
 
     def on_progress(progress: PipelineProgress) -> None:
         if verbose:
@@ -63,24 +63,48 @@ def analyze(path: str, force: bool, embeddings: bool, verbose: bool) -> None:
                 nl=True,
             )
 
-    click.echo(f"Indexing {repo_path} ...")
-    result = run_pipeline(
-        repo_path,
-        on_progress=on_progress,
-        skip_embeddings=not embeddings,
-    )
+    # Use incremental pipeline when an existing index is found (unless --force)
+    incremental = db_path.exists() and not force
+
+    if incremental:
+        click.echo(f"Incremental update for {repo_path} ...")
+        result = run_incremental_pipeline(
+            repo_path,
+            on_progress=on_progress,
+            skip_embeddings=not embeddings,
+        )
+    else:
+        click.echo(f"Indexing {repo_path} ...")
+        result = run_pipeline(
+            repo_path,
+            on_progress=on_progress,
+            skip_embeddings=not embeddings,
+        )
 
     if result.success:
         stats = result.stats
-        click.echo(
-            f"\nDone in {result.duration_seconds:.1f}s\n"
-            f"  Files:       {stats.get('files', 0)}\n"
-            f"  Nodes:       {stats.get('nodes', 0)}\n"
-            f"  Edges:       {stats.get('edges', 0)}\n"
-            f"  Communities: {stats.get('communities', 0)}\n"
-            f"  Processes:   {stats.get('processes', 0)}\n"
-            f"  Embeddings:  {stats.get('embeddings', 0)}"
-        )
+
+        if stats.get("skipped"):
+            click.echo("\nNo changes detected — index is up to date.")
+            return
+
+        parts = [f"\nDone in {result.duration_seconds:.1f}s"]
+        if stats.get("files_changed") is not None:
+            parts.append(f"  Changed:     {stats['files_changed']} file(s)")
+        parts.extend([
+            f"  Files:       {stats.get('files', 0)}",
+            f"  Nodes:       {stats.get('nodes', 0)}",
+            f"  Edges:       {stats.get('edges', 0)}",
+            f"  Communities: {stats.get('communities', 0)}",
+            f"  Processes:   {stats.get('processes', 0)}",
+            f"  Embeddings:  {stats.get('embeddings', 0)}",
+        ])
+        if stats.get("embeddings_fresh") is not None:
+            cached = stats.get("embeddings", 0) - stats["embeddings_fresh"]
+            parts.append(
+                f"    ({stats['embeddings_fresh']} fresh, {cached} cached)"
+            )
+        click.echo("\n".join(parts))
     else:
         click.echo(f"\nIndexing failed: {result.error}", err=True)
         sys.exit(1)

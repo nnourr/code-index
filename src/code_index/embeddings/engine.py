@@ -167,6 +167,125 @@ class EmbeddingEngine:
             config.EMBEDDING_DIM,
         )
 
+    def build_index_incremental(
+        self,
+        nodes: list[Node],
+        db: IndexDatabase,
+        changed_files: set[str],
+        faiss_path: Path,
+        on_progress: Callable[[float, str], None] | None = None,
+        batch_size: int = config.EMBEDDING_BATCH_SIZE,
+    ) -> int:
+        """Rebuild the FAISS index, reusing cached vectors for unchanged nodes.
+
+        Nodes whose ``file_path`` is NOT in *changed_files* and whose ID exists
+        in the old FAISS index get their vector copied rather than recomputed.
+        All other embeddable nodes are freshly embedded.
+
+        Returns the number of nodes that were freshly embedded (0 means everything
+        was cached).
+        """
+        embeddable = [n for n in nodes if n.label in config.EMBEDDABLE_LABELS]
+        if not embeddable:
+            logger.warning("No embeddable nodes found – skipping index build.")
+            return 0
+
+        # Load existing index and id_map for vector reuse
+        old_index: faiss.IndexFlatIP | None = None
+        old_id_map: dict[str, int] = {}  # node_id -> faiss_id
+        if faiss_path.exists():
+            try:
+                old_index = faiss.read_index(str(faiss_path))
+                assert db.conn is not None
+                rows = db.conn.execute(
+                    "SELECT faiss_id, node_id FROM embeddings ORDER BY faiss_id"
+                ).fetchall()
+                old_id_map = {row["node_id"]: row["faiss_id"] for row in rows}
+            except Exception:
+                logger.warning("Could not load existing FAISS index – full re-embed")
+                old_index = None
+                old_id_map = {}
+
+        # Partition nodes into cached (reuse vector) vs fresh (need embedding)
+        cached_nodes: list[Node] = []
+        fresh_nodes: list[Node] = []
+        for node in embeddable:
+            if (
+                old_index is not None
+                and node.id in old_id_map
+                and node.file_path not in changed_files
+            ):
+                cached_nodes.append(node)
+            else:
+                fresh_nodes.append(node)
+
+        logger.info(
+            "Incremental embedding: %d cached, %d fresh (of %d total)",
+            len(cached_nodes),
+            len(fresh_nodes),
+            len(embeddable),
+        )
+
+        if on_progress:
+            on_progress(0.0, f"Incremental: {len(cached_nodes)} cached, {len(fresh_nodes)} to embed")
+
+        # Collect cached vectors
+        all_vectors: list[np.ndarray] = []
+        all_node_ids: list[str] = []
+
+        for node in cached_nodes:
+            assert old_index is not None
+            fid = old_id_map[node.id]
+            vec = old_index.reconstruct(fid)
+            all_vectors.append(vec)
+            all_node_ids.append(node.id)
+
+        # Embed fresh nodes
+        if fresh_nodes:
+            texts = [_node_to_text(n) for n in fresh_nodes]
+            total = len(texts)
+
+            for start in range(0, total, batch_size):
+                end = min(start + batch_size, total)
+                batch = texts[start:end]
+                batch_emb = self.embed_texts(batch)
+                for i in range(batch_emb.shape[0]):
+                    all_vectors.append(batch_emb[i])
+                    all_node_ids.append(fresh_nodes[start + i].id)
+
+                progress = end / total
+                if on_progress:
+                    on_progress(
+                        progress,
+                        f"Embedded {end}/{total} changed nodes ({len(cached_nodes)} cached)",
+                    )
+
+        # Build new FAISS index
+        vectors = np.vstack(all_vectors).astype(np.float32) if all_vectors else np.empty((0, config.EMBEDDING_DIM), dtype=np.float32)
+        self.index = faiss.IndexFlatIP(config.EMBEDDING_DIM)
+        if vectors.shape[0] > 0:
+            self.index.add(vectors)
+
+        self.id_map = all_node_ids
+
+        # Persist id_map to DB
+        assert db.conn is not None
+        db.conn.execute("DELETE FROM embeddings;")
+        db.conn.executemany(
+            "INSERT INTO embeddings (faiss_id, node_id) VALUES (?, ?)",
+            [(i, node_id) for i, node_id in enumerate(self.id_map)],
+        )
+        db.conn.commit()
+
+        logger.info(
+            "Incremental FAISS index built: %d vectors (%d fresh), dim=%d",
+            self.index.ntotal,
+            len(fresh_nodes),
+            config.EMBEDDING_DIM,
+        )
+
+        return len(fresh_nodes)
+
     # ── Search ─────────────────────────────────────────────────────
 
     def search(
