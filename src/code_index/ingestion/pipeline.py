@@ -18,13 +18,25 @@ from code_index.storage.db import IndexDatabase
 from code_index.ingestion.filesystem import discover_files, create_file_folder_nodes
 from code_index.ingestion.python_parser import PythonParser
 from code_index.ingestion.typescript_parser import TypeScriptParser
-from code_index.ingestion.parser_base import BaseParser, ParseResult, ParsedSymbol
+from code_index.ingestion.parser_base import (
+    BaseParser,
+    ParseResult,
+    ParsedCall,
+    ParsedHeritage,
+    ParsedImport,
+    ParsedSymbol,
+)
 from code_index.ingestion.import_resolver import resolve_imports, build_symbol_table
 from code_index.ingestion.call_processor import process_calls
 from code_index.ingestion.heritage_processor import process_heritage
 from code_index.ingestion.community_processor import process_communities
 from code_index.ingestion.process_detector import detect_processes
 from code_index.embeddings.engine import EmbeddingEngine
+
+
+# Bumped whenever the ParseResult serialization format or parser output shape
+# changes — existing cache entries are invalidated on mismatch.
+PARSE_CACHE_VERSION = "1"
 
 
 @dataclass
@@ -222,20 +234,103 @@ def update_registry(repo_path: Path, storage_path: Path, stats: dict) -> None:
     )
 
 
+def _parsed_symbol_to_dict(sym: ParsedSymbol) -> dict:
+    return {
+        "name": sym.name,
+        "kind": sym.kind,
+        "start_line": sym.start_line,
+        "end_line": sym.end_line,
+        "signature": sym.signature,
+        "docstring": sym.docstring,
+        "content": sym.content,
+        "is_exported": sym.is_exported,
+        "parent_name": sym.parent_name,
+        "children": [_parsed_symbol_to_dict(c) for c in sym.children],
+    }
+
+
+def _dict_to_parsed_symbol(d: dict) -> ParsedSymbol:
+    return ParsedSymbol(
+        name=d["name"],
+        kind=d["kind"],
+        start_line=d["start_line"],
+        end_line=d["end_line"],
+        signature=d["signature"],
+        docstring=d["docstring"],
+        content=d["content"],
+        is_exported=d["is_exported"],
+        parent_name=d["parent_name"],
+        children=[_dict_to_parsed_symbol(c) for c in d.get("children", [])],
+    )
+
+
+def _serialize_parse_result(pr: ParseResult) -> str:
+    return json.dumps(
+        {
+            "symbols": [_parsed_symbol_to_dict(s) for s in pr.symbols],
+            "imports": [
+                {
+                    "module_path": i.module_path,
+                    "imported_names": i.imported_names,
+                    "alias": i.alias,
+                    "is_relative": i.is_relative,
+                    "line": i.line,
+                }
+                for i in pr.imports
+            ],
+            "calls": [
+                {
+                    "callee_name": c.callee_name,
+                    "receiver": c.receiver,
+                    "line": c.line,
+                    "arg_count": c.arg_count,
+                }
+                for c in pr.calls
+            ],
+            "heritage": [
+                {
+                    "child_name": h.child_name,
+                    "parent_name": h.parent_name,
+                    "kind": h.kind,
+                }
+                for h in pr.heritage
+            ],
+        }
+    )
+
+
+def _deserialize_parse_result(raw: str) -> ParseResult:
+    d = json.loads(raw)
+    return ParseResult(
+        symbols=[_dict_to_parsed_symbol(s) for s in d.get("symbols", [])],
+        imports=[ParsedImport(**i) for i in d.get("imports", [])],
+        calls=[ParsedCall(**c) for c in d.get("calls", [])],
+        heritage=[ParsedHeritage(**h) for h in d.get("heritage", [])],
+    )
+
+
 @dataclass
 class _GraphBuildResult:
     """Internal result from the shared graph-building phases (1-7)."""
     graph: KnowledgeGraph
     files: list[tuple[Path, str]]
     parse_results: dict[str, ParseResult]
+    freshly_parsed: set[str]
     stats: dict
 
 
 def _build_graph(
     repo_path: Path,
     on_progress: Callable[[PipelineProgress], None] | None = None,
+    parse_cache: dict[str, ParseResult] | None = None,
+    files: list[tuple[Path, str]] | None = None,
 ) -> _GraphBuildResult:
     """Shared phases 1-7: discover, parse, resolve imports/calls/heritage, detect communities/processes.
+
+    When *parse_cache* is provided, files whose relative path appears in the
+    cache reuse the cached :class:`ParseResult` and skip tree-sitter entirely.
+    Callers are responsible for ensuring cache entries correspond to the
+    current on-disk content (typically by filtering on content hash first).
 
     Returns the fully-built in-memory graph and associated metadata.
     """
@@ -246,13 +341,15 @@ def _build_graph(
         "communities": 0,
         "processes": 0,
         "embeddings": 0,
+        "parse_cache_hits": 0,
     }
 
     graph = KnowledgeGraph()
 
     # ── Phase 1: FILE DISCOVERY (0-5%) ─────────────────────────────
     _emit(on_progress, "FILE DISCOVERY", 0.0, "Scanning repository...")
-    files = discover_files(repo_path)
+    if files is None:
+        files = discover_files(repo_path)
     stats["files"] = len(files)
     _emit(on_progress, "FILE DISCOVERY", 5.0, f"Found {len(files)} files")
 
@@ -273,19 +370,27 @@ def _build_graph(
     }
 
     parse_results: dict[str, ParseResult] = {}
+    freshly_parsed: set[str] = set()
     total_files = len(files)
 
     for i, (abs_path, language) in enumerate(files):
         rel_path = str(abs_path.relative_to(repo_path))
-        parser = parsers.get(language)
-        if parser is None:
-            continue
 
-        try:
-            source = abs_path.read_text(encoding="utf-8", errors="replace")
-            result = parser.parse_file(abs_path, source)
-        except Exception:
-            continue
+        cached = parse_cache.get(rel_path) if parse_cache else None
+        if cached is not None:
+            result = cached
+            stats["parse_cache_hits"] += 1
+        else:
+            parser = parsers.get(language)
+            if parser is None:
+                continue
+
+            try:
+                source = abs_path.read_text(encoding="utf-8", errors="replace")
+                result = parser.parse_file(abs_path, source)
+            except Exception:
+                continue
+            freshly_parsed.add(rel_path)
 
         parse_results[rel_path] = result
 
@@ -352,8 +457,50 @@ def _build_graph(
         graph=graph,
         files=files,
         parse_results=parse_results,
+        freshly_parsed=freshly_parsed,
         stats=stats,
     )
+
+
+def _persist_parse_cache(
+    db: IndexDatabase,
+    build: _GraphBuildResult,
+    current_hashes: dict[str, str],
+) -> None:
+    """Write freshly-parsed results to the parse cache and prune deleted files."""
+    entries = [
+        (rel_path, current_hashes[rel_path], _serialize_parse_result(pr))
+        for rel_path, pr in build.parse_results.items()
+        if rel_path in build.freshly_parsed and rel_path in current_hashes
+    ]
+    if entries:
+        db.upsert_parse_cache(entries)
+    db.prune_parse_cache(set(current_hashes.keys()))
+    db.set_meta("parse_cache_version", PARSE_CACHE_VERSION)
+
+
+def _load_parse_cache(
+    db: IndexDatabase, current_hashes: dict[str, str],
+) -> dict[str, ParseResult]:
+    """Load cached parse results whose stored hash matches *current_hashes*.
+
+    Entries whose hash has diverged — or whose JSON fails to deserialize —
+    are silently skipped so the file gets re-parsed.
+    """
+    stored_version = db.get_meta("parse_cache_version")
+    if stored_version != PARSE_CACHE_VERSION:
+        db.clear_parse_cache()
+        return {}
+
+    cached: dict[str, ParseResult] = {}
+    for rel_path, (cached_hash, pr_json) in db.get_parse_cache_entries().items():
+        if current_hashes.get(rel_path) != cached_hash:
+            continue
+        try:
+            cached[rel_path] = _deserialize_parse_result(pr_json)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            continue
+    return cached
 
 
 def run_pipeline(
@@ -383,7 +530,23 @@ def run_pipeline(
         db_path = storage_path / config.DB_FILENAME
         faiss_path = storage_path / config.FAISS_FILENAME
 
-        build = _build_graph(repo_path, on_progress)
+        files = discover_files(repo_path)
+        current_hashes = _compute_file_hashes(repo_path, files)
+
+        parse_cache: dict[str, ParseResult] = {}
+        if db_path.exists():
+            # A re-index against an existing DB (e.g. --force) can still
+            # reuse cached parses for files whose content hasn't changed.
+            db = IndexDatabase(db_path)
+            db.initialize()
+            try:
+                parse_cache = _load_parse_cache(db, current_hashes)
+            finally:
+                db.close()
+
+        build = _build_graph(
+            repo_path, on_progress, parse_cache=parse_cache, files=files,
+        )
         graph = build.graph
         stats = build.stats
 
@@ -402,8 +565,8 @@ def run_pipeline(
             db.set_meta("repo_path", str(repo_path))
 
             # Store content hashes so incremental runs can compare
-            file_hashes = _compute_file_hashes(repo_path, build.files)
-            db.set_meta("file_hashes", json.dumps(file_hashes))
+            db.set_meta("file_hashes", json.dumps(current_hashes))
+            _persist_parse_cache(db, build, current_hashes)
 
             _emit(
                 on_progress,
@@ -489,6 +652,10 @@ def run_incremental_pipeline(
     db.initialize()
     old_head = db.get_meta("git_head")
     stored_hashes_raw = db.get_meta("file_hashes")
+    # Cache lookup happens after we have current_hashes — load entries up-front
+    # while the connection is open to avoid a second open/close cycle.
+    raw_cache_entries = db.get_parse_cache_entries()
+    cache_version = db.get_meta("parse_cache_version")
     db.close()
 
     stored_hashes: dict[str, str] = {}
@@ -537,13 +704,28 @@ def run_incremental_pipeline(
         f"Detected {len(changed_files)} changed file(s) — incremental indexing",
     )
 
+    # Build the parse cache from entries whose content hash is still current.
+    # A version mismatch invalidates everything — the parser or serialization
+    # format has changed and cached output may no longer match fresh parses.
+    parse_cache: dict[str, ParseResult] = {}
+    if cache_version == PARSE_CACHE_VERSION:
+        for rel_path, (cached_hash, pr_json) in raw_cache_entries.items():
+            if current_hashes.get(rel_path) != cached_hash:
+                continue
+            try:
+                parse_cache[rel_path] = _deserialize_parse_result(pr_json)
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                continue
+
     # ── Run full graph build (phases 1-7) ─────────────────────────
     start_time = time.monotonic()
 
     try:
         storage_path.mkdir(parents=True, exist_ok=True)
 
-        build = _build_graph(repo_path, on_progress)
+        build = _build_graph(
+            repo_path, on_progress, parse_cache=parse_cache, files=current_files,
+        )
         graph = build.graph
         stats = build.stats
         stats["files_changed"] = len(changed_files)
@@ -562,6 +744,7 @@ def run_incremental_pipeline(
             db.set_meta("indexed_at", datetime.now().isoformat())
             db.set_meta("repo_path", str(repo_path))
             db.set_meta("file_hashes", json.dumps(current_hashes))
+            _persist_parse_cache(db, build, current_hashes)
 
             _emit(
                 on_progress,
