@@ -61,6 +61,14 @@ CREATE TABLE IF NOT EXISTS repo_meta (
 );
 """
 
+_CREATE_PARSE_CACHE = """
+CREATE TABLE IF NOT EXISTS parse_cache (
+    file_path       TEXT PRIMARY KEY,
+    content_hash    TEXT NOT NULL,
+    parse_result    TEXT NOT NULL
+);
+"""
+
 # Indexes for common query patterns
 _CREATE_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_nodes_label ON nodes(label);",
@@ -147,6 +155,7 @@ class IndexDatabase:
             + _CREATE_NODES_FTS
             + _CREATE_EMBEDDINGS
             + _CREATE_REPO_META
+            + _CREATE_PARSE_CACHE
         )
         for idx_sql in _CREATE_INDEXES:
             self.conn.execute(idx_sql)
@@ -336,6 +345,54 @@ class IndexDatabase:
             "SELECT value FROM repo_meta WHERE key = ?", (key,)
         ).fetchone()
         return row["value"] if row else None
+
+    # ── Parse cache ─────────────────────────────────────────────────
+
+    def get_parse_cache_entries(self) -> dict[str, tuple[str, str]]:
+        """Return ``{file_path: (content_hash, parse_result_json)}`` for all cached files."""
+        assert self.conn is not None
+        rows = self.conn.execute(
+            "SELECT file_path, content_hash, parse_result FROM parse_cache"
+        ).fetchall()
+        return {
+            r["file_path"]: (r["content_hash"], r["parse_result"]) for r in rows
+        }
+
+    def upsert_parse_cache(self, entries: list[tuple[str, str, str]]) -> None:
+        """Batch upsert ``(file_path, content_hash, parse_result_json)``."""
+        if not entries:
+            return
+        assert self.conn is not None
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO parse_cache (file_path, content_hash, parse_result) "
+            "VALUES (?, ?, ?)",
+            entries,
+        )
+        self.conn.commit()
+
+    def prune_parse_cache(self, keep_paths: set[str]) -> None:
+        """Remove parse_cache rows for files not in *keep_paths*."""
+        assert self.conn is not None
+        existing = {
+            r["file_path"]
+            for r in self.conn.execute(
+                "SELECT file_path FROM parse_cache"
+            ).fetchall()
+        }
+        to_delete = existing - keep_paths
+        if not to_delete:
+            return
+        self.conn.executemany(
+            "DELETE FROM parse_cache WHERE file_path = ?",
+            [(p,) for p in to_delete],
+        )
+        self.conn.commit()
+
+    def clear_parse_cache(self) -> None:
+        """Drop all parse_cache rows (used when the cache format version changes)."""
+        assert self.conn is not None
+        self.conn.execute("DELETE FROM parse_cache")
+        self.conn.commit()
 
     # ── Bulk graph I/O ──────────────────────────────────────────────
 

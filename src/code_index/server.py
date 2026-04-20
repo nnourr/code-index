@@ -64,6 +64,20 @@ def _get_engine() -> QueryEngine:
             result.stats.get("nodes", 0),
             result.stats.get("edges", 0),
         )
+    else:
+        # Existing index found — run incremental update to pick up changes
+        from code_index.ingestion.pipeline import run_incremental_pipeline
+
+        result = run_incremental_pipeline(repo_path, skip_embeddings=False)
+        if result.success and not result.stats.get("skipped"):
+            logger.info(
+                "Incremental update in %.1fs — %d changed file(s), "
+                "%d nodes, %d edges",
+                result.duration_seconds,
+                result.stats.get("files_changed", 0),
+                result.stats.get("nodes", 0),
+                result.stats.get("edges", 0),
+            )
 
     _db = IndexDatabase(db_path)
     _db.initialize()

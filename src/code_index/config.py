@@ -21,6 +21,11 @@ EMBEDDING_DIM = 512
 EMBEDDING_MAX_SEQ_LENGTH = 512
 EMBEDDING_BATCH_SIZE = 64
 
+# Backend: "onnx" (fast on Apple Silicon via CoreML EP, and on CUDA) or "torch"
+# (fallback). The ONNX path exports the model on first load and then runs via
+# onnxruntime — this sidesteps PyTorch's MPS bool-attn-mask slow path.
+EMBEDDING_BACKEND = "onnx"
+
 # Task-specific instruction prefixes (nl2code task).
 # Queries are natural-language; documents are code snippets.
 EMBEDDING_QUERY_PROMPT = "Find the most relevant code snippet given the following query:\n"

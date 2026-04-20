@@ -17,6 +17,17 @@ dependencies = [
     "click>=8.0",
     "pathspec>=0.11",
     "fastembed>=0.8.0",
+    "optimum[onnxruntime]>=1.23",
+    "onnx>=1.16",
+    "onnxruntime>=1.19",
+    # Pinned directly so transitive resolution (via sentence-transformers,
+    # optimum, fastembed) can't land on a mismatched trio where transformers
+    # demands huggingface-hub>=1.5 but the resolver picks hub<1.5. Keep the
+    # 4.x / 0.x / 0.2x line locked together — transformers 5.x requires
+    # hub>=1.5 and is a different compatibility universe.
+    "transformers>=4.45,<5",
+    "huggingface-hub>=0.26,<1",
+    "tokenizers>=0.20,<1",
 ]
 
 [project.scripts]
